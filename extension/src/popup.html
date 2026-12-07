@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PrivVision</title>
+    <link rel="stylesheet" href="ui.css">
+  </head>
+  <body class="popup">
+    <header class="brand"><span class="mark" aria-hidden="true">P</span><div><h1>PrivVision</h1><p>Local privacy shield</p></div></header>
+    <main>
+      <div id="status" class="status" role="status" aria-live="polite">Checking protection…</div>
+      <button id="toggle" class="primary" type="button" aria-pressed="true">Turn protection off</button>
+      <label class="field">Page mode
+        <select id="mode">
+          <option value="mask">Mask on page</option>
+          <option value="safe_view">Safe View only</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <label class="field">Sensitivity <span><output id="threshold-value">55%</output></span>
+        <input id="threshold" type="range" min="0.2" max="0.95" step="0.05" value="0.55">
+      </label>
+      <fieldset class="categories">
+        <legend>Protect these categories</legend>
+        <label><input type="checkbox" value="names" checked> Names</label>
+        <label><input type="checkbox" value="emails" checked> Emails</label>
+        <label><input type="checkbox" value="phones" checked> Phones</label>
+        <label><input type="checkbox" value="ids" checked> IDs</label>
+        <label><input type="checkbox" value="faces" disabled title="Face model not installed"> Faces (unavailable)</label>
+        <label><input type="checkbox" value="documents" checked> Documents</label>
+        <label><input type="checkbox" value="account_numbers" checked> Account numbers</label>
+      </fieldset>
+      <div class="score" aria-live="polite">Detected regions masked: <strong id="privacy-score">Not analyzed</strong></div>
+      <button id="pause-site" class="secondary" type="button">Pause on this site</button>
+      <button id="allow-site" class="secondary" type="button">Enable protection on this site</button>
+      <nav class="links">
+        <button id="open-panel" type="button">Open Safe View</button>
+        <button id="open-options" type="button">Settings & pairing</button>
+      </nav>
+      <a id="help-link" class="help" href="options.html">Engine offline? Open pairing help</a>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

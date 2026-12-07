@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PrivVision Safe View</title>
+    <link rel="stylesheet" href="ui.css">
+  </head>
+  <body class="panel-page">
+    <main>
+      <header class="brand"><span class="mark" aria-hidden="true">P</span><div><h1>Safe View</h1><p>Sanitized page observation</p></div></header>
+      <p id="side-status" class="status" role="status" aria-live="polite">Waiting for analysis…</p>
+      <section><h2>Before and after</h2>
+        <div id="comparison" class="comparison">
+          <img id="raw-image" class="comparison-image raw" alt="Original visible-page screenshot, held in memory only">
+          <img id="safe-image" class="comparison-image sanitized" alt="Sanitized screenshot of the visible page">
+        </div>
+        <label class="field">Compare: original to safe
+          <input id="compare-slider" type="range" min="0" max="100" value="100" aria-label="Move from original screenshot to sanitized screenshot">
+        </label>
+      </section>
+      <section><h2>Safe text</h2><pre id="safe-text"></pre><button id="copy" class="secondary" type="button">Copy safe text</button></section>
+      <section><h2>Sanitized screenshot</h2><a id="download" class="secondary download" download="privvision-safe.png">Download safe screenshot</a></section>
+      <section><h2>Protected regions</h2><div id="detections"></div></section>
+      <section><h2>Processing time</h2><ul id="latency"></ul></section>
+      <section><h2>Share safe observation</h2>
+        <p>Only sanitized text and image are sent to the loopback agent URL set in Options.</p>
+        <button id="send-agent" class="secondary" type="button">Send safe observation to agent</button>
+      </section>
+      <p class="footnote">Only findings detected by the local engine are shown. OCR and text rules can miss content.</p>
+    </main>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

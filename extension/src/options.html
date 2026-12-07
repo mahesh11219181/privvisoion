@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>PrivVision settings</title>
+    <link rel="stylesheet" href="ui.css">
+  </head>
+  <body class="page">
+    <main class="panel">
+      <header class="brand"><span class="mark" aria-hidden="true">P</span><div><h1>PrivVision settings</h1><p>Everything stays on this device</p></div></header>
+      <section aria-labelledby="engine-title">
+        <h2 id="engine-title">Connect your local engine</h2>
+        <p>Page snapshots are sent only to the loopback address below. Never enter a remote server URL.</p>
+        <label class="field">Engine address
+          <input id="engine-url" type="url" value="http://127.0.0.1:8765" autocomplete="url">
+        </label>
+        <label class="field">Pairing token
+          <input id="token" type="password" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="actions">
+          <button id="pair" class="primary" type="button">Pair and check engine</button>
+          <button id="save" class="secondary" type="button">Save settings</button>
+        </div>
+        <p id="pair-status" role="status" aria-live="polite"></p>
+      </section>
+      <section aria-labelledby="permissions-title">
+        <h2 id="permissions-title">Choose where protection runs</h2>
+        <p>Page access is optional. Grant only the sites you want protected; broad access is never requested during installation.</p>
+        <button id="all-sites" class="secondary" type="button">Enable on all websites</button>
+        <p id="permission-status" role="status" aria-live="polite"></p>
+      </section>
+      <section aria-labelledby="policy-title">
+        <h2 id="policy-title">Detection policy</h2>
+        <label class="field">Sensitivity <span><output id="threshold-value">55%</output></span>
+          <input id="threshold" type="range" min="0.2" max="0.95" step="0.05" value="0.55">
+        </label>
+        <label class="field">Redaction style
+          <select id="redaction-style">
+            <option value="black">Solid black</option>
+            <option value="blur">Blur</option>
+            <option value="pixelate">Pixelate (safe screenshot)</option>
+          </select>
+        </label>
+        <fieldset class="categories">
+          <legend>Categories to detect</legend>
+          <label><input type="checkbox" value="names" checked> Names</label>
+          <label><input type="checkbox" value="emails" checked> Emails</label>
+          <label><input type="checkbox" value="phones" checked> Phones</label>
+          <label><input type="checkbox" value="ids" checked> IDs</label>
+          <label><input type="checkbox" value="faces" disabled> Faces (model unavailable)</label>
+          <label><input type="checkbox" value="documents" checked> Documents</label>
+          <label><input type="checkbox" value="account_numbers" checked> Account numbers</label>
+        </fieldset>
+      </section>
+      <section aria-labelledby="sites-title">
+        <h2 id="sites-title">Site rules</h2>
+        <label class="field">Rule policy
+          <select id="site-rule-mode">
+            <option value="denylist">Protect sites except these</option>
+            <option value="allowlist">Protect only these sites</option>
+          </select>
+        </label>
+        <label class="field">Hostnames (one per line)
+          <textarea id="site-rules" rows="4" placeholder="example.com"></textarea>
+        </label>
+      </section>
+      <section aria-labelledby="agent-title">
+        <h2 id="agent-title">Local agent endpoint</h2>
+        <p>Optional. The side panel sends only sanitized text and image to this loopback URL.</p>
+        <label class="field">Endpoint URL
+          <input id="agent-url" type="url" placeholder="http://127.0.0.1:9000/observe">
+        </label>
+      </section>
+      <section aria-labelledby="data-title">
+        <h2 id="data-title">Local data</h2>
+        <div class="actions">
+          <button id="export" class="secondary" type="button">Export settings</button>
+          <label class="secondary import-label">Import settings<input id="import" type="file" accept="application/json"></label>
+          <button id="clear-data" class="secondary danger" type="button">Clear local data</button>
+        </div>
+      </section>
+      <section aria-labelledby="privacy-title">
+        <h2 id="privacy-title">Privacy note</h2>
+        <p>Analysis is local. The extension sends the visible screenshot and selected page text only to your paired engine on 127.0.0.1. A normal browser extension cannot force another AI agent to use Safe View.</p>
+      </section>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

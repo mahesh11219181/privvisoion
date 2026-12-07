@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Welcome to PrivVision</title>
+    <link rel="stylesheet" href="ui.css">
+  </head>
+  <body class="page">
+    <main class="panel onboarding">
+      <header class="brand"><span class="mark" aria-hidden="true">P</span><div><h1>Your pages, protected locally</h1><p>PrivVision runs analysis on your computer</p></div></header>
+      <ol class="steps">
+        <li><strong>Start the local engine</strong><span>Install PrivVision Engine and run <code>privvision-engine start</code>.</span></li>
+        <li><strong>Pair this extension</strong><span>Enter the pairing token printed by <code>privvision-engine pair</code>.</span></li>
+        <li><strong>Choose site access</strong><span>Grant one site at a time, or explicitly enable protection across websites.</span></li>
+      </ol>
+      <label class="field">Pairing token <input id="token" type="password" autocomplete="off"></label>
+      <button id="pair" class="primary" type="button">Pair with local engine</button>
+      <p id="status" role="status" aria-live="polite"></p>
+      <p class="footnote">The extension sends page text and a visible screenshot only to 127.0.0.1. It cannot force third-party AI agents to use the sanitized view. Face detection is unavailable in this build.</p>
+      <a href="options.html">Open all settings</a>
+    </main>
+    <script src="onboarding.js"></script>
+  </body>
+</html>
