@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "PrivVision - Local Privacy Shield",
+  "version": "0.1.0",
+  "description": "Detect and mask sensitive page content locally.",
+  "permissions": ["activeTab", "storage", "sidePanel", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "PrivVision",
+    "default_popup": "src/popup.html"
+  },
+  "side_panel": {
+    "default_path": "src/sidepanel.html"
+  },
+  "options_page": "src/options.html",
+  "commands": {
+    "toggle-protection": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "Toggle PrivVision protection"
+    },
+    "hold-to-reveal": {
+      "suggested_key": {
+        "default": "Alt+Shift+R"
+      },
+      "description": "Hold to reveal masked page regions locally"
+    }
+  },
+  "content_scripts": [],
+  "icons": {}
+}

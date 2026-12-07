@@ -5,6 +5,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -17,12 +18,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 
-from .analysis import AnalysisResult, analyze
+from .analysis import AnalysisResult, DOMAnalysisResult, analyze, analyze_dom
+from .config import config_dir as default_config_dir, load_or_create_token
 from .schemas import (
     AnalysisRequest,
     AnalysisResponse,
     AnalysisSettings,
     AnalysisStats,
+    DOMAnalysisRequest,
+    DOMAnalysisResponse,
     SafeObservation,
 )
 from privvision import __version__
@@ -31,29 +35,6 @@ MAX_BODY_BYTES = 16 * 1024 * 1024
 RATE_LIMIT = 120
 RATE_WINDOW_SECONDS = 60
 CACHE_SIZE = 64
-
-
-def _config_dir() -> Path:
-    configured = os.environ.get("PRIVVISION_CONFIG_DIR")
-    if configured:
-        return Path(configured).expanduser()
-    return Path.home() / ".config" / "privvision"
-
-
-def _load_or_create_token(config_dir: Path) -> str:
-    config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token_file = config_dir / "pairing-token"
-    try:
-        token = token_file.read_text(encoding="ascii").strip()
-    except FileNotFoundError:
-        token = secrets.token_urlsafe(32)
-        descriptor = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w", encoding="ascii") as output:
-            output.write(token)
-    if len(token) < 32:
-        raise RuntimeError(f"Invalid pairing token file: {token_file}")
-    token_file.chmod(0o600)
-    return token
 
 
 def _read_settings(path: Path) -> AnalysisSettings:
@@ -140,7 +121,7 @@ class RequestGuard:
 
 class LocalEngine:
     def __init__(self):
-        self.cache: OrderedDict[str, AnalysisResult] = OrderedDict()
+        self.cache: OrderedDict[str, AnalysisResult | DOMAnalysisResult] = OrderedDict()
         self.cache_lock = asyncio.Lock()
         self.request_times: dict[str, deque[float]] = defaultdict(deque)
 
@@ -159,6 +140,27 @@ class LocalEngine:
                     cache_hit=True,
                 )
         result = await asyncio.to_thread(analyze, request, secret)
+        async with self.cache_lock:
+            self.cache[key] = result
+            self.cache.move_to_end(key)
+            while len(self.cache) > CACHE_SIZE:
+                self.cache.popitem(last=False)
+        return result
+
+    async def analyze_dom(self, request: DOMAnalysisRequest, secret: bytes) -> DOMAnalysisResult:
+        encoded_request = request.model_dump_json().encode("utf-8")
+        key = "dom:" + hashlib.sha256(encoded_request).hexdigest()
+        async with self.cache_lock:
+            cached = self.cache.get(key)
+            if cached is not None:
+                self.cache.move_to_end(key)
+                return DOMAnalysisResult(
+                    detections=cached.detections,
+                    safe_text=cached.safe_text,
+                    latency_ms={**cached.latency_ms, "total_ms": 0.0},
+                    cache_hit=True,
+                )
+        result = await asyncio.to_thread(analyze_dom, request, secret)
         async with self.cache_lock:
             self.cache[key] = result
             self.cache.move_to_end(key)
@@ -192,8 +194,8 @@ def create_app(
     config_dir: Path | None = None,
     extension_id: str | None = None,
 ) -> FastAPI:
-    directory = (config_dir or _config_dir()).expanduser()
-    token = _load_or_create_token(directory)
+    directory = (config_dir or default_config_dir()).expanduser()
+    token = load_or_create_token(directory)
     settings_path = directory / "settings.json"
     engine = LocalEngine()
     try:
@@ -201,6 +203,11 @@ def create_app(
     except RuntimeError as error:
         raise RuntimeError(f"Unable to initialize the local engine: {error}") from error
     extension_identifier = extension_id or os.environ.get("PRIVVISION_EXTENSION_ID")
+    extension_id_path = directory / "extension-id"
+    if not extension_identifier and extension_id_path.exists():
+        extension_identifier = extension_id_path.read_text(encoding="ascii").strip()
+    if extension_identifier and not re.fullmatch(r"[a-p]{32}", extension_identifier):
+        raise RuntimeError("The configured extension ID must be 32 characters from a-p")
 
     app = FastAPI(title="PrivVision Local Engine", version=__version__)
     origins = [f"chrome-extension://{extension_identifier}"] if extension_identifier else []
@@ -248,6 +255,20 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(error)) from error
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             raise HTTPException(status_code=503, detail=str(error)) from error
+
+    @app.post("/v1/analyze/dom", response_model=DOMAnalysisResponse)
+    async def analyze_dom_route(body: DOMAnalysisRequest, _: None = Depends(authenticate)):
+        result = await engine.analyze_dom(body, token.encode("ascii"))
+        return DOMAnalysisResponse(
+            detections=result.detections,
+            safe_text=result.safe_text,
+            stats=AnalysisStats(
+                latency_ms=result.latency_ms,
+                n_detections=len(result.detections),
+                privacy_score=100.0 if result.detections else 0.0,
+                cache_hit=result.cache_hit,
+            ),
+        )
 
     @app.post("/v1/analyze", response_model=AnalysisResponse)
     async def analyze_route(body: AnalysisRequest, _: None = Depends(authenticate)):

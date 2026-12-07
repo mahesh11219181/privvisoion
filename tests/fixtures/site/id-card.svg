@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="240" viewBox="0 0 900 240">
+  <rect width="900" height="240" fill="#eaf0f8"/>
+  <rect x="4" y="4" width="892" height="232" fill="none" stroke="#264b73" stroke-width="8"/>
+  <text x="28" y="62" font-family="sans-serif" font-size="36" fill="#111">IDENTITY CARD</text>
+  <text x="28" y="120" font-family="sans-serif" font-size="30" fill="#111">Name: Alex Example</text>
+  <text x="28" y="176" font-family="sans-serif" font-size="30" fill="#111">Passport number: X12345678</text>
+</svg>

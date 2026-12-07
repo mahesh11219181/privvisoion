@@ -14,18 +14,19 @@ from typing import Iterable
 
 from PIL import Image, ImageFilter
 
-from .schemas import AnalysisRequest, AnalysisSettings, Box, Detection
+from .schemas import AnalysisRequest, Box, DOMAnalysisRequest, Detection
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     "emails": re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
-    "phones": re.compile(r"(?<!\w)(?:\+?\d[\d(). \-]{6,}\d)(?!\w)"),
     "ids": re.compile(r"\b(?:\d{3}[- ]?\d{2}[- ]?\d{4}|[A-Z]{1,3}\d{6,12})\b", re.I),
     "account_numbers": re.compile(r"(?<!\d)\d{8,20}(?!\d)"),
+    "phones": re.compile(r"(?<!\w)(?:\+?\d[\d(). \-]{6,}\d)(?!\w)"),
     "names": re.compile(
         r"(?i)(?:\bname\b|\bpatient\b|\baccount holder\b)\s*[:=]\s*"
         r"([A-Z][a-z]{1,30}(?:\s+[A-Z][a-z]{1,30}){1,2})"
     ),
 }
+_SENSITIVE_CATEGORIES = set(_PATTERNS)
 _DOCUMENT_CUE = re.compile(
     r"\b(?:passport|driver(?:'s)? license|identity card|national id|"
     r"bank statement|account statement|credit card)\b",
@@ -49,6 +50,14 @@ class AnalysisResult:
     detections: list[Detection]
     safe_text: list[str]
     sanitized_png_base64: str
+    latency_ms: dict[str, float]
+    cache_hit: bool = False
+
+
+@dataclass
+class DOMAnalysisResult:
+    detections: list[Detection]
+    safe_text: list[str]
     latency_ms: dict[str, float]
     cache_hit: bool = False
 
@@ -215,15 +224,15 @@ def _redact_image(image: Image.Image, boxes: Iterable[Box], style: str) -> Image
     return output
 
 
-def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
-    total_start = time.perf_counter()
+def _process_dom(
+    request: DOMAnalysisRequest | AnalysisRequest, secret: bytes
+) -> tuple[list[Candidate], list[Candidate], list[str], float]:
     dom_start = time.perf_counter()
-    settings = request.settings
     dpr = request.viewport.dpr
-    enabled_categories = set(settings.categories)
+    enabled_categories = set(request.settings.categories)
     candidates: list[Candidate] = []
+    redaction_candidates: list[Candidate] = []
     safe_text: list[str] = []
-    pixel_boxes: list[Box] = []
 
     for node in request.dom.nodes:
         pixel_box = Box(
@@ -232,7 +241,18 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             w=node.box.w * dpr,
             h=node.box.h * dpr,
         )
-        clean_text, found = _redact_text(
+        clean_text, redactions = _redact_text(
+            node.text,
+            enabled_categories=_SENSITIVE_CATEGORIES,
+            secret=secret,
+            box=pixel_box,
+            source="dom",
+            region_type="text",
+            confidence=0.99,
+        )
+        safe_text.append(clean_text)
+        redaction_candidates.extend(redactions)
+        _, found = _redact_text(
             node.text,
             enabled_categories=enabled_categories,
             secret=secret,
@@ -241,7 +261,6 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             region_type="text",
             confidence=0.99,
         )
-        safe_text.append(clean_text)
         candidates.extend(found)
 
     for field in request.dom.inputs:
@@ -253,17 +272,27 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             h=field.box.h * dpr,
         )
         if input_type == "password" and field.value:
-            candidates.append(
-                Candidate(
-                    kind="credential",
-                    box=pixel_box,
-                    confidence=1.0,
-                    source="dom",
-                    text_hash=digest_text(field.value, secret),
-                    region_type="input",
-                )
+            credential = Candidate(
+                kind="credential",
+                box=pixel_box,
+                confidence=1.0,
+                source="dom",
+                text_hash=digest_text(field.value, secret),
+                region_type="input",
             )
+            candidates.append(credential)
+            redaction_candidates.append(credential)
         else:
+            _, redactions = _redact_text(
+                field.value,
+                enabled_categories=_SENSITIVE_CATEGORIES,
+                secret=secret,
+                box=pixel_box,
+                source="dom",
+                region_type="input",
+                confidence=0.99,
+            )
+            redaction_candidates.extend(redactions)
             _, found = _redact_text(
                 field.value,
                 enabled_categories=enabled_categories,
@@ -274,7 +303,55 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
                 confidence=0.99,
             )
             candidates.extend(found)
-    dom_latency = (time.perf_counter() - dom_start) * 1000
+    return (
+        candidates,
+        redaction_candidates,
+        safe_text,
+        round((time.perf_counter() - dom_start) * 1000, 3),
+    )
+
+
+def _active(candidates: list[Candidate], threshold: float) -> list[Candidate]:
+    return [
+        item
+        for item in _fuse(candidates)
+        if item.confidence >= threshold or item.kind in {"credential", "document"}
+    ]
+
+
+def _detections(candidates: list[Candidate]) -> list[Detection]:
+    return [
+        Detection(
+            id=f"detection-{index + 1}",
+            kind=item.kind,
+            box=item.box,
+            conf=item.confidence,
+            sources=sorted(set(item.sources)),
+            text_hash=item.text_hash,
+            region_type=item.region_type,
+        )
+        for index, item in enumerate(candidates)
+    ]
+
+
+def analyze_dom(request: DOMAnalysisRequest, secret: bytes) -> DOMAnalysisResult:
+    total_start = time.perf_counter()
+    candidates, _, safe_text, dom_latency = _process_dom(request, secret)
+    active_candidates = _active(candidates, request.settings.threshold)
+    total_latency = (time.perf_counter() - total_start) * 1000
+    return DOMAnalysisResult(
+        detections=_detections(active_candidates),
+        safe_text=safe_text,
+        latency_ms={"dom_ms": dom_latency, "total_ms": round(total_latency, 3)},
+    )
+
+
+def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
+    total_start = time.perf_counter()
+    settings = request.settings
+    enabled_categories = set(settings.categories)
+    dpr = request.viewport.dpr
+    candidates, redaction_candidates, safe_text, dom_latency = _process_dom(request, secret)
 
     image_start = time.perf_counter()
     try:
@@ -292,8 +369,8 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
         raise ValueError("Screenshot dimensions exceed the 20 megapixel limit")
 
     ocr_rows = _ocr(png_bytes)
-    words: list[tuple[dict[str, str], Box]] = []
     text_for_document_test: list[str] = []
+    opaque_text: dict[int, list[str]] = {index: [] for index in range(len(request.dom.opaque))}
     for row in ocr_rows:
         text = row.get("text", "").strip()
         try:
@@ -302,12 +379,31 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             width, height = int(row["width"]), int(row["height"])
         except (ValueError, KeyError):
             continue
-        if not text or confidence < settings.threshold * 100 or width <= 0 or height <= 0:
+        if not text or confidence < 0 or width <= 0 or height <= 0:
             continue
         pixel_box = Box(x=float(left), y=float(top), w=float(width), h=float(height))
-        words.append((row, pixel_box))
         text_for_document_test.append(text)
-        safe_word, found = _redact_text(
+        for index, element in enumerate(request.dom.opaque):
+            opaque_box = Box(
+                x=element.box.x * dpr,
+                y=element.box.y * dpr,
+                w=element.box.w * dpr,
+                h=element.box.h * dpr,
+            )
+            if _overlap_ratio(pixel_box, opaque_box) > 0:
+                opaque_text[index].append(text)
+        safe_word, redactions = _redact_text(
+            text,
+            enabled_categories=_SENSITIVE_CATEGORIES,
+            secret=secret,
+            box=pixel_box,
+            source="ocr",
+            region_type=_opaque_region(pixel_box, request.dom.opaque, dpr),
+            confidence=max(0, min(1, confidence / 100)),
+        )
+        safe_text.append(safe_word)
+        redaction_candidates.extend(redactions)
+        _, found = _redact_text(
             text,
             enabled_categories=enabled_categories,
             secret=secret,
@@ -316,61 +412,52 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             region_type=_opaque_region(pixel_box, request.dom.opaque, dpr),
             confidence=max(0, min(1, confidence / 100)),
         )
-        safe_text.append(safe_word)
         candidates.extend(found)
 
-    document_box: Box | None = None
-    if "documents" in enabled_categories and _DOCUMENT_CUE.search(" ".join(text_for_document_test)):
-        if request.dom.opaque:
-            element = next(
-                (item for item in request.dom.opaque if item.kind in {"img", "canvas", "embed", "object"}),
-                request.dom.opaque[0],
-            )
-            document_box = Box(
-                x=element.box.x * dpr,
-                y=element.box.y * dpr,
-                w=element.box.w * dpr,
-                h=element.box.h * dpr,
-            )
-            region_type = "document"
-        else:
-            document_box = Box(x=0, y=0, w=float(image.width), h=float(image.height))
-            region_type = "document"
-        candidates.append(
-            Candidate(
+    matched_regions = [
+        request.dom.opaque[index]
+        for index, text in opaque_text.items()
+        if _DOCUMENT_CUE.search(" ".join(text))
+    ]
+    if matched_regions:
+        for element in matched_regions:
+            document = Candidate(
                 kind="document",
-                box=document_box,
+                box=Box(
+                    x=element.box.x * dpr,
+                    y=element.box.y * dpr,
+                    w=element.box.w * dpr,
+                    h=element.box.h * dpr,
+                ),
                 confidence=0.85,
                 source="document",
                 text_hash=digest_text("document", secret),
-                region_type=region_type,
+                region_type="document",
             )
+            redaction_candidates.append(document)
+            if "documents" in enabled_categories:
+                candidates.append(document)
+    elif not request.dom.opaque and _DOCUMENT_CUE.search(" ".join(text_for_document_test)):
+        document = Candidate(
+            kind="document",
+            box=Box(x=0, y=0, w=float(image.width), h=float(image.height)),
+            confidence=0.85,
+            source="document",
+            text_hash=digest_text("document", secret),
+            region_type="document",
         )
+        redaction_candidates.append(document)
+        if "documents" in enabled_categories:
+            candidates.append(document)
 
-    fused = _fuse(candidates)
-    active_candidates = [
-        item
-        for item in fused
-        if item.confidence >= settings.threshold or item.kind in {"credential", "document"}
-    ]
-    redaction_boxes = [item.box for item in active_candidates]
+    active_candidates = _active(candidates, settings.threshold)
+    redaction_boxes = [item.box for item in _fuse(redaction_candidates)]
     sanitized = _redact_image(image, redaction_boxes, settings.redaction_style)
     image_buffer = io.BytesIO()
     sanitized.save(image_buffer, format="PNG")
     image_latency = (time.perf_counter() - image_start) * 1000
 
-    detections = [
-        Detection(
-            id=f"detection-{index + 1}",
-            kind=item.kind,
-            box=item.box,
-            conf=item.confidence,
-            sources=sorted(set(item.sources)),
-            text_hash=item.text_hash,
-            region_type=item.region_type,
-        )
-        for index, item in enumerate(active_candidates)
-    ]
+    detections = _detections(active_candidates)
     total_latency = (time.perf_counter() - total_start) * 1000
     return AnalysisResult(
         detections=detections,

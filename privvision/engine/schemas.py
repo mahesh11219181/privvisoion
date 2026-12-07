@@ -82,6 +82,13 @@ class AnalysisRequest(StrictModel):
     settings: AnalysisSettings
 
 
+class DOMAnalysisRequest(StrictModel):
+    url: str = Field(max_length=4096)
+    viewport: Viewport
+    dom: DOMSnapshot
+    settings: AnalysisSettings
+
+
 class Detection(StrictModel):
     id: str
     kind: str
@@ -109,4 +116,10 @@ class AnalysisResponse(StrictModel):
 class SafeObservation(StrictModel):
     safe_text: list[str]
     sanitized_png_base64: str
+    stats: AnalysisStats
+
+
+class DOMAnalysisResponse(StrictModel):
+    detections: list[Detection]
+    safe_text: list[str]
     stats: AnalysisStats

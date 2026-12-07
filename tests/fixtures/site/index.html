@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <link rel="icon" href="data:,">
+    <title>PrivVision local fixture</title>
+    <style>
+      body { font: 20px sans-serif; margin: 24px; }
+      img, canvas { display: block; width: 720px; height: 190px; margin: 18px 0; border: 1px solid #444; }
+    </style>
+  </head>
+  <body>
+    <h1>Enrollment review</h1>
+    <p>Email: jane.private@example.test</p>
+    <p>Enrollment: July 2024</p>
+    <label>Contact phone <input value="+1 415 555 0199"></label>
+    <img id="identity-card" src="/id-card.svg" alt="Identity card document">
+    <canvas id="statement" width="900" height="240" aria-label="Bank account statement"></canvas>
+    <script>
+      const context = document.querySelector("#statement").getContext("2d");
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, 900, 240);
+      context.fillStyle = "#111";
+      context.font = "36px sans-serif";
+      context.fillText("Bank Account Statement", 24, 64);
+      context.fillText("Account number: 123456789012", 24, 132);
+      context.fillText("Balance due: $42.00", 24, 196);
+    </script>
+  </body>
+</html>

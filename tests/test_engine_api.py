@@ -7,7 +7,7 @@ import logging
 import re
 
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from privvision.engine.app import create_app
 
@@ -24,6 +24,17 @@ def make_client(tmp_path, extension_id="a" * 32):
 
 def png_base64() -> str:
     image = Image.new("RGB", (240, 100), "white")
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def image_with_text_base64() -> str:
+    image = Image.new("RGB", (1000, 220), "white")
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 36)
+    draw = ImageDraw.Draw(image)
+    draw.text((20, 20), GROUND_TRUTH, font=font, fill="black")
+    draw.text((20, 90), "Enrollment: July 2024", font=font, fill="black")
     output = io.BytesIO()
     image.save(output, format="PNG")
     return base64.b64encode(output.getvalue()).decode("ascii")
@@ -100,6 +111,29 @@ def test_observe_stays_sanitized_when_ui_mode_is_off(tmp_path):
     assert response.json()["safe_text"] == ["[EMAIL]"]
 
 
+def test_unselected_categories_are_still_sanitized_in_every_response(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body()
+    body["settings"]["categories"] = ["names"]
+
+    dom_response = client.post(
+        "/v1/analyze/dom",
+        json={key: body[key] for key in ("url", "viewport", "dom", "settings")},
+        headers=headers(token),
+    )
+    assert dom_response.status_code == 200
+    assert GROUND_TRUTH not in dom_response.text
+    assert dom_response.json()["safe_text"] == ["[EMAIL]"]
+    assert dom_response.json()["detections"] == []
+
+    observe_response = client.post("/v1/observe", json=body, headers=headers(token))
+    assert observe_response.status_code == 200
+    assert GROUND_TRUTH not in observe_response.text
+    assert observe_response.json()["safe_text"] == ["[EMAIL]"]
+    image = Image.open(io.BytesIO(base64.b64decode(observe_response.json()["sanitized_png_base64"])))
+    assert image.getpixel((4, 5)) == (0, 0, 0)
+
+
 def test_dom_boxes_are_scaled_to_screenshot_pixels(tmp_path):
     _, client, token = make_client(tmp_path)
     body = request_body()
@@ -111,6 +145,57 @@ def test_dom_boxes_are_scaled_to_screenshot_pixels(tmp_path):
     assert detection["box"] == {"x": 8, "y": 10, "w": 60, "h": 20}
     image = Image.open(io.BytesIO(base64.b64decode(response.json()["sanitized_png_base64"])))
     assert image.getpixel((8, 10)) == (0, 0, 0)
+
+
+def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body("")
+    body["dom"]["nodes"] = []
+    body["screenshot_png_base64"] = image_with_text_base64()
+    body["viewport"].update({"w": 1000, "h": 220})
+    response = client.post("/v1/observe", json=body, headers=headers(token))
+    assert response.status_code == 200
+    observation = response.json()
+    assert GROUND_TRUTH not in response.text
+    assert "[EMAIL]" in observation["safe_text"]
+    assert "Enrollment:" in observation["safe_text"]
+    assert "July" in observation["safe_text"]
+    assert "2024" in observation["safe_text"]
+    sanitized = Image.open(io.BytesIO(base64.b64decode(observation["sanitized_png_base64"])))
+    assert sanitized.getpixel((24, 32)) == (0, 0, 0)
+
+
+def test_ocr_threshold_does_not_disable_safe_observation_redaction(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body("")
+    body["dom"]["nodes"] = []
+    body["screenshot_png_base64"] = image_with_text_base64()
+    body["viewport"].update({"w": 1000, "h": 220})
+    body["settings"].update({"threshold": 1.0, "categories": ["names"]})
+
+    response = client.post("/v1/observe", json=body, headers=headers(token))
+
+    assert response.status_code == 200
+    assert GROUND_TRUTH not in response.text
+    assert "[EMAIL]" in response.json()["safe_text"]
+    sanitized = Image.open(io.BytesIO(base64.b64decode(response.json()["sanitized_png_base64"])))
+    assert sanitized.getpixel((24, 32)) == (0, 0, 0)
+
+
+def test_dom_first_endpoint_returns_fast_sanitized_findings(tmp_path):
+    _, client, token = make_client(tmp_path)
+    full = request_body("Enrollment: July 2024 and " + GROUND_TRUTH)
+    body = {key: full[key] for key in ("url", "viewport", "dom", "settings")}
+    first = client.post("/v1/analyze/dom", json=body, headers=headers(token))
+    assert first.status_code == 200
+    result = first.json()
+    assert GROUND_TRUTH not in first.text
+    assert result["safe_text"] == ["Enrollment: July 2024 and [EMAIL]"]
+    assert result["detections"][0]["kind"] == "email"
+    assert "sanitized_png_base64" not in result
+    assert set(result["stats"]["latency_ms"]) == {"dom_ms", "total_ms"}
+    repeated = client.post("/v1/analyze/dom", json=body, headers=headers(token)).json()
+    assert repeated["stats"]["cache_hit"] is True
 
 
 def test_settings_are_validated_persisted_and_returned(tmp_path):
