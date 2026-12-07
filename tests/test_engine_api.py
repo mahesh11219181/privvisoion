@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+import re
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from privvision.engine.app import create_app
+
+TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,}$")
+GROUND_TRUTH = "jane.private@example.test"
+
+
+def make_client(tmp_path, extension_id="a" * 32):
+    app = create_app(config_dir=tmp_path, extension_id=extension_id)
+    token = app.state.pairing_token
+    client = TestClient(app, client=("127.0.0.1", 9000))
+    return app, client, token
+
+
+def png_base64() -> str:
+    image = Image.new("RGB", (240, 100), "white")
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def request_body(text=GROUND_TRUTH):
+    return {
+        "url": "https://example.test/",
+        "viewport": {"w": 240, "h": 100, "dpr": 1, "scrollX": 0, "scrollY": 0},
+        "dom": {
+            "nodes": [{"text": text, "box": {"x": 4, "y": 5, "w": 180, "h": 20}}],
+            "opaque": [],
+            "inputs": [],
+        },
+        "screenshot_png_base64": png_base64(),
+        "settings": {
+            "mode": "mask",
+            "threshold": 0.55,
+            "categories": ["emails", "phones", "ids", "documents", "account_numbers"],
+            "redaction_style": "black",
+        },
+    }
+
+
+def headers(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_token_created_securely_and_required_for_api(tmp_path):
+    app, client, token = make_client(tmp_path)
+    token_file = tmp_path / "pairing-token"
+    assert TOKEN_PATTERN.fullmatch(token)
+    assert token_file.read_text().strip() == token
+    assert token_file.stat().st_mode & 0o777 == 0o600
+
+    assert client.get("/v1/health").status_code == 401
+    assert client.get("/v1/health", headers=headers("incorrect")).status_code == 401
+    assert client.get("/v1/health", headers=headers(token)).json()["ocr_ok"] is True
+
+
+def test_analyze_returns_redacted_text_and_hmac_not_raw_pii(tmp_path):
+    _, client, token = make_client(tmp_path)
+    response = client.post("/v1/analyze", json=request_body(), headers=headers(token))
+    assert response.status_code == 200
+    content = response.text
+    assert GROUND_TRUTH not in content
+    payload = response.json()
+    assert payload["safe_text"] == ["[EMAIL]"]
+    assert payload["detections"][0]["kind"] == "email"
+    assert payload["detections"][0]["sources"] == ["dom"]
+    assert re.fullmatch(r"[a-f0-9]{64}", payload["detections"][0]["text_hash"])
+    sanitized = Image.open(io.BytesIO(base64.b64decode(payload["sanitized_png_base64"])))
+    assert sanitized.size == (240, 100)
+
+
+def test_observe_omits_detection_metadata_and_preserves_ordinary_text(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body("Enrollment: July 2024 and " + GROUND_TRUTH)
+    response = client.post("/v1/observe", json=body, headers=headers(token))
+    assert response.status_code == 200
+    assert GROUND_TRUTH not in response.text
+    payload = response.json()
+    assert "detections" not in payload
+    assert payload["safe_text"] == ["Enrollment: July 2024 and [EMAIL]"]
+
+
+def test_observe_stays_sanitized_when_ui_mode_is_off(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body()
+    body["settings"]["mode"] = "off"
+    response = client.post("/v1/observe", json=body, headers=headers(token))
+    assert response.status_code == 200
+    assert GROUND_TRUTH not in response.text
+    assert response.json()["safe_text"] == ["[EMAIL]"]
+
+
+def test_dom_boxes_are_scaled_to_screenshot_pixels(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body()
+    body["viewport"]["dpr"] = 2
+    body["dom"]["nodes"][0]["box"] = {"x": 4, "y": 5, "w": 30, "h": 10}
+    response = client.post("/v1/analyze", json=body, headers=headers(token))
+    assert response.status_code == 200
+    detection = response.json()["detections"][0]
+    assert detection["box"] == {"x": 8, "y": 10, "w": 60, "h": 20}
+    image = Image.open(io.BytesIO(base64.b64decode(response.json()["sanitized_png_base64"])))
+    assert image.getpixel((8, 10)) == (0, 0, 0)
+
+
+def test_settings_are_validated_persisted_and_returned(tmp_path):
+    _, client, token = make_client(tmp_path)
+    updated = {
+        "mode": "safe_view",
+        "threshold": 0.8,
+        "categories": ["emails"],
+        "redaction_style": "pixelate",
+    }
+    response = client.put("/v1/settings", json=updated, headers=headers(token))
+    assert response.status_code == 200
+    assert client.get("/v1/settings", headers=headers(token)).json() == updated
+    assert json.loads((tmp_path / "settings.json").read_text()) == updated
+    invalid = {**updated, "mode": "unsafe"}
+    assert client.put("/v1/settings", json=invalid, headers=headers(token)).status_code == 422
+
+
+def test_cache_returns_same_sanitized_result_without_pii(tmp_path):
+    _, client, token = make_client(tmp_path)
+    first = client.post("/v1/analyze", json=request_body(), headers=headers(token)).json()
+    second_response = client.post("/v1/analyze", json=request_body(), headers=headers(token))
+    second = second_response.json()
+    assert second_response.status_code == 200
+    assert second["stats"]["cache_hit"] is True
+    assert second["detections"] == first["detections"]
+    assert GROUND_TRUTH not in second_response.text
+
+
+def test_cors_is_restricted_to_configured_extension(tmp_path):
+    _, client, _ = make_client(tmp_path, extension_id="b" * 32)
+    allowed = client.options(
+        "/v1/health",
+        headers={
+            "Origin": f"chrome-extension://{'b' * 32}",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    denied = client.options(
+        "/v1/health",
+        headers={
+            "Origin": "https://attacker.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert allowed.headers.get("access-control-allow-origin") == f"chrome-extension://{'b' * 32}"
+    assert "access-control-allow-origin" not in denied.headers
+
+
+def test_non_loopback_peer_is_rejected(tmp_path):
+    app = create_app(config_dir=tmp_path, extension_id="c" * 32)
+    token = app.state.pairing_token
+    client = TestClient(app, client=("192.0.2.10", 9000))
+    response = client.get("/v1/health", headers=headers(token))
+    assert response.status_code == 403
+
+
+def test_request_validation_and_body_limit(tmp_path):
+    _, client, token = make_client(tmp_path)
+    invalid = request_body()
+    invalid["unexpected"] = True
+    assert client.post("/v1/analyze", json=invalid, headers=headers(token)).status_code == 422
+    too_large = client.post(
+        "/v1/observe",
+        content=b"x" * (16 * 1024 * 1024 + 1),
+        headers={**headers(token), "Content-Type": "application/json"},
+    )
+    assert too_large.status_code == 413
+
+
+def test_validation_errors_do_not_echo_untrusted_pii(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body()
+    body["dom"]["nodes"][0]["text"] = {"untrusted": GROUND_TRUTH}
+    response = client.post("/v1/observe", json=body, headers=headers(token))
+    assert response.status_code == 422
+    assert GROUND_TRUTH not in response.text
+
+
+def test_application_logs_never_include_request_pii(tmp_path, caplog):
+    _, client, token = make_client(tmp_path)
+    with caplog.at_level(logging.DEBUG):
+        response = client.post("/v1/observe", json=request_body(), headers=headers(token))
+    assert response.status_code == 200
+    assert GROUND_TRUTH not in caplog.text
