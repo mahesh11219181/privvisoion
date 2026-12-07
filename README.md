@@ -14,6 +14,12 @@ PrivVision is a local-first browser privacy prototype. Its Python engine detects
 
 The extension asks for site access only when you opt in to an individual site or all sites. Browser restrictions prevent extensions from inspecting some internal browser pages. An extension reload or reinstall can change its ID; pair again if the ID changes.
 
+## Screenshots and demo
+
+- Popup: _Screenshot placeholder — protection status and one-click toggle._
+- Side panel: _Screenshot placeholder — sanitized observation and detection list._
+- Safe View: _GIF placeholder — page masks and sanitized agent observation._
+
 ## Build and test
 
 The extension build uses only Python's standard library:
