@@ -1,0 +1,14 @@
+[Unit]
+Description=PrivVision local privacy engine
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/privvision-engine start --foreground
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

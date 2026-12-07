@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=PrivVision Engine
+Comment=Start the local privacy analysis engine
+Exec=x-terminal-emulator -e privvision-engine start
+Terminal=false
+Categories=Utility;Security;
