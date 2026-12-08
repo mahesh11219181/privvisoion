@@ -209,6 +209,7 @@ def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
     assert response.status_code == 200
     observation = response.json()
     assert GROUND_TRUTH not in response.text
+    assert GROUND_TRUTH not in " ".join(observation["safe_text"])
     assert "[EMAIL]" in observation["safe_text"]
     assert any("Enrollment:" in item for item in observation["safe_text"])
     assert any("July" in item for item in observation["safe_text"])
