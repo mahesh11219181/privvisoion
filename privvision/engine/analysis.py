@@ -14,6 +14,7 @@ from typing import Iterable
 
 from PIL import Image, ImageFilter
 
+from .face import FaceBackend
 from .schemas import AnalysisRequest, Box, DOMAnalysisRequest, Detection, TextSpan
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
@@ -397,7 +398,11 @@ def analyze_dom(request: DOMAnalysisRequest, secret: bytes) -> DOMAnalysisResult
     )
 
 
-def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
+def analyze(
+    request: AnalysisRequest,
+    secret: bytes,
+    face_backend: FaceBackend | None = None,
+) -> AnalysisResult:
     total_start = time.perf_counter()
     settings = request.settings
     enabled_categories = set(settings.categories)
@@ -523,6 +528,20 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
         redaction_candidates.append(document)
         if "documents" in enabled_categories:
             candidates.append(document)
+
+    if face_backend is not None:
+        for face in face_backend.detect(image):
+            candidate = Candidate(
+                kind="face",
+                box=face.box,
+                confidence=face.confidence,
+                source="face",
+                text_hash=digest_text("face", secret),
+                region_type="face",
+            )
+            redaction_candidates.append(candidate)
+            if "faces" in enabled_categories:
+                candidates.append(candidate)
 
     active_candidates = _active(candidates, settings.threshold)
     redaction_boxes = [item.box for item in _fuse(redaction_candidates)]

@@ -78,6 +78,7 @@ class AnalysisSettings(StrictModel):
             "emails",
             "phones",
             "ids",
+            "faces",
             "documents",
             "account_numbers",
         ],

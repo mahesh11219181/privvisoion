@@ -32,12 +32,12 @@ fi
 
 "$PYTHON_BIN" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade pip
-"$VENV/bin/python" -m pip install -e "$ROOT"
+"$VENV/bin/python" -m pip install -e "${ROOT}[face]"
 "$PYTHON_BIN" "$ROOT/extension/package.py"
 mkdir -p "$BIN"
 ln -sf "$VENV/bin/privvision-engine" "$BIN/privvision-engine"
+"$BIN/privvision-engine" doctor
 
 echo "PrivVision Engine is installed."
 echo "Start it with: $BIN/privvision-engine start"
 echo "If needed, add $BIN to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\""
-echo "Face detection is not included in this build."

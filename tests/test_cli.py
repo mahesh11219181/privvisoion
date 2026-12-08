@@ -74,9 +74,17 @@ def test_start_status_stop_and_logs_do_not_contain_request_pii(tmp_path, capsys)
 
 
 def test_doctor_reports_runtime_checks_and_repair_commands(tmp_path, capsys):
-    assert main(["doctor", "--config-dir", str(tmp_path), "--port", str(free_port())]) == 0
+    assert main([
+        "doctor",
+        "--config-dir",
+        str(tmp_path),
+        "--model-dir",
+        str(tmp_path / "models"),
+        "--port",
+        str(free_port()),
+    ]) == 0
     output = capsys.readouterr().out
     assert "OK OCR: tesseract" in output
     assert "OK port: 127.0.0.1:" in output
-    assert "UNAVAILABLE face detection" in output
+    assert "OK face detection: yunet model verified" in output
     assert "sudo apt install" in output

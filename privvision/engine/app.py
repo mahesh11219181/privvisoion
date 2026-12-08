@@ -19,7 +19,8 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 
 from .analysis import AnalysisResult, DOMAnalysisResult, analyze, analyze_dom
-from .config import config_dir as default_config_dir, load_or_create_token
+from .config import config_dir as default_config_dir, data_dir, load_or_create_token
+from .face import load_face_backend
 from .schemas import (
     AnalysisRequest,
     AnalysisResponse,
@@ -125,7 +126,12 @@ class LocalEngine:
         self.cache_lock = asyncio.Lock()
         self.request_times: dict[str, deque[float]] = defaultdict(deque)
 
-    async def analyze(self, request: AnalysisRequest, secret: bytes) -> AnalysisResult:
+    async def analyze(
+        self,
+        request: AnalysisRequest,
+        secret: bytes,
+        face_backend,
+    ) -> AnalysisResult:
         encoded_request = request.model_dump_json().encode("utf-8")
         key = hashlib.sha256(encoded_request).hexdigest()
         async with self.cache_lock:
@@ -139,7 +145,7 @@ class LocalEngine:
                     latency_ms={**cached.latency_ms, "total_ms": 0.0},
                     cache_hit=True,
                 )
-        result = await asyncio.to_thread(analyze, request, secret)
+        result = await asyncio.to_thread(analyze, request, secret, face_backend)
         async with self.cache_lock:
             self.cache[key] = result
             self.cache.move_to_end(key)
@@ -193,6 +199,7 @@ def create_app(
     *,
     config_dir: Path | None = None,
     extension_id: str | None = None,
+    model_dir: Path | None = None,
 ) -> FastAPI:
     directory = (config_dir or default_config_dir()).expanduser()
     token = load_or_create_token(directory)
@@ -224,6 +231,8 @@ def create_app(
     app.state.pairing_token = token
     app.state.engine = engine
     app.state.ocr_ok = shutil.which("tesseract") is not None
+    app.state.model_dir = model_dir or data_dir() / "models"
+    app.state.face_backend = load_face_backend(app.state.model_dir)
 
     async def authenticate(
         request: Request,
@@ -244,13 +253,20 @@ def create_app(
             "status": "ok",
             "version": __version__,
             "ocr_ok": app.state.ocr_ok,
-            "face_backend": "unavailable",
-            "models": {"ocr": "tesseract" if app.state.ocr_ok else None, "face": None},
+            "face_backend": app.state.face_backend.name if app.state.face_backend else "unavailable",
+            "models": {
+                "ocr": "tesseract" if app.state.ocr_ok else None,
+                "face": "yunet" if app.state.face_backend else None,
+            },
         }
 
     async def perform_analysis(body: AnalysisRequest) -> AnalysisResult:
         try:
-            return await engine.analyze(body, token.encode("ascii"))
+            return await engine.analyze(
+                body,
+                token.encode("ascii"),
+                app.state.face_backend,
+            )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except (RuntimeError, subprocess.TimeoutExpired) as error:

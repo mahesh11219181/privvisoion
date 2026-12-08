@@ -14,6 +14,8 @@ import urllib.request
 from pathlib import Path
 
 from .config import config_dir as default_config_dir, load_or_create_token
+from .config import data_dir
+from .face import YuNetFaceBackend, ensure_yunet_model
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 
@@ -195,7 +197,7 @@ def _pair(config_dir: Path, extension_id: str | None) -> int:
     return 0
 
 
-def _doctor(port: int, config_dir: Path) -> int:
+def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
     problems = 0
     tesseract = shutil.which("tesseract")
     if tesseract:
@@ -224,7 +226,15 @@ def _doctor(port: int, config_dir: Path) -> int:
     else:
         print("WARN browser: Chromium is not installed. Kubuntu: sudo apt install chromium")
 
-    print("UNAVAILABLE face detection: this build does not include a face backend/model.")
+    try:
+        model_path = ensure_yunet_model(model_dir)
+        backend = YuNetFaceBackend(model_path)
+        print(f"OK face detection: {backend.name} model verified in {model_dir}")
+    except ImportError:
+        print("UNAVAILABLE face detection: install with: pip install 'privvision[face]'")
+    except RuntimeError as error:
+        print(f"UNAVAILABLE face detection: {error}")
+        problems += 1
 
     if _port_available(port):
         print(f"OK port: 127.0.0.1:{port} is available")
@@ -269,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     doctor_parser = subparsers.add_parser("doctor", help="check local runtime dependencies")
     doctor_parser.add_argument("--port", type=int, default=default_port)
     doctor_parser.add_argument("--config-dir", type=Path, default=config_dir)
+    doctor_parser.add_argument("--model-dir", type=Path, default=data_dir() / "models")
 
     serve_parser = subparsers.add_parser("_serve", help=argparse.SUPPRESS)
     serve_parser.add_argument("--port", type=int, required=True)
@@ -284,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     if arguments.command == "pair":
         return _pair(arguments.config_dir, arguments.extension_id)
     if arguments.command == "doctor":
-        return _doctor(arguments.port, arguments.config_dir)
+        return _doctor(arguments.port, arguments.config_dir, arguments.model_dir)
     return _serve(arguments.port, arguments.config_dir)
 
 

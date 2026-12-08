@@ -4,12 +4,18 @@ import os
 import secrets
 from pathlib import Path
 
+from platformdirs import user_config_path, user_data_path
+
 
 def config_dir() -> Path:
     configured = os.environ.get("PRIVVISION_CONFIG_DIR")
     if configured:
         return Path(configured).expanduser()
-    return Path.home() / ".config" / "privvision"
+    return Path(user_config_path("privvision", appauthor=False))
+
+
+def data_dir() -> Path:
+    return Path(user_data_path("privvision", appauthor=False))
 
 
 def load_or_create_token(directory: Path) -> str:
