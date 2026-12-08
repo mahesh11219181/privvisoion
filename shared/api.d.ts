@@ -29,7 +29,11 @@ export interface AnalysisRequest {
   url: string;
   viewport: Viewport;
   dom: {
-    nodes: Array<{ text: string; box: Box }>;
+    nodes: Array<{
+      text: string;
+      box: Box;
+      spans?: Array<{ start: number; end: number; box: Box }>;
+    }>;
     opaque: Array<{ kind: "canvas" | "img" | "embed" | "object" | "iframe" | "video"; box: Box }>;
     inputs: Array<{ value: string; input_type: string; box: Box }>;
   };

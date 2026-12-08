@@ -41,6 +41,15 @@ function rootsIncludingOpenShadows() {
   return roots;
 }
 
+function codePointOffset(text, utf16Offset) {
+  let codePoints = 0;
+  for (let index = 0; index < utf16Offset; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0xdc00 || code > 0xdfff) codePoints += 1;
+  }
+  return codePoints;
+}
+
 function extractDom(frameOffset) {
   const nodes = [];
   const opaque = [];
@@ -52,7 +61,7 @@ function extractDom(frameOffset) {
       const textNode = walker.currentNode;
       const parent = textNode.parentElement;
       if (!parent || SKIPPED_TAGS.has(parent.tagName) || !visible(parent)) continue;
-      const text = textNode.nodeValue || "";
+      const text = (textNode.nodeValue || "").slice(0, 10000);
       if (!text.trim()) continue;
       const range = document.createRange();
       range.selectNodeContents(textNode);
@@ -69,7 +78,7 @@ function extractDom(frameOffset) {
         right = Math.max(right, rect.right);
         bottom = Math.max(bottom, rect.bottom);
       }
-      const words = text.match(/\S+/g) || [];
+      const words = [...text.matchAll(/\S+/g)];
       if (!words.length) continue;
       const lineBox = {
         x: left + frameOffset.x,
@@ -77,19 +86,18 @@ function extractDom(frameOffset) {
         w: Math.max(1, right - left),
         h: Math.max(1, bottom - top),
       };
-      nodes.push({ text: text.slice(0, 10000), box: lineBox });
-      let wordSearchFrom = 0;
-      for (const word of words) {
-        const index = text.indexOf(word, wordSearchFrom);
-        if (index < 0 || nodes.length >= MAX_NODES) break;
-        wordSearchFrom = index + word.length;
+      const spans = [];
+      for (const word of words.slice(0, 1000)) {
+        const index = word.index;
+        const end = index + word[0].length;
         const wordRange = document.createRange();
         wordRange.setStart(textNode, index);
-        wordRange.setEnd(textNode, index + word.length);
+        wordRange.setEnd(textNode, end);
         const wordRect = wordRange.getBoundingClientRect();
         wordRange.detach();
-        nodes.push({
-          text: word,
+        spans.push({
+          start: codePointOffset(text, index),
+          end: codePointOffset(text, end),
           box: {
             x: wordRect.left + frameOffset.x,
             y: wordRect.top + frameOffset.y,
@@ -98,6 +106,7 @@ function extractDom(frameOffset) {
           },
         });
       }
+      nodes.push({ text, box: lineBox, spans });
     }
     for (const element of root.querySelectorAll("canvas,img,embed,object,iframe,video")) {
       if (!visible(element) || seen.has(element)) continue;

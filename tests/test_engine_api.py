@@ -147,6 +147,34 @@ def test_dom_boxes_are_scaled_to_screenshot_pixels(tmp_path):
     assert image.getpixel((8, 10)) == (0, 0, 0)
 
 
+def test_dom_detection_uses_word_range_box_not_text_node_box(tmp_path):
+    _, client, token = make_client(tmp_path)
+    body = request_body("")
+    text = f"Email: {GROUND_TRUTH} is private"
+    start = text.index(GROUND_TRUTH)
+    body["dom"]["nodes"] = [{
+        "text": text,
+        "box": {"x": 0, "y": 2, "w": 360, "h": 24},
+        "spans": [{
+            "start": start,
+            "end": start + len(GROUND_TRUTH),
+            "box": {"x": 76, "y": 4, "w": 188, "h": 18},
+        }],
+    }]
+    dom_request = {key: body[key] for key in ("url", "viewport", "dom", "settings")}
+
+    response = client.post("/v1/analyze/dom", json=dom_request, headers=headers(token))
+
+    assert response.status_code == 200
+    assert GROUND_TRUTH not in response.text
+    assert response.json()["detections"][0]["box"] == {
+        "x": 76,
+        "y": 4,
+        "w": 188,
+        "h": 18,
+    }
+
+
 def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
     _, client, token = make_client(tmp_path)
     body = request_body("")
@@ -163,6 +191,34 @@ def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
     assert "2024" in observation["safe_text"]
     sanitized = Image.open(io.BytesIO(base64.b64decode(observation["sanitized_png_base64"])))
     assert sanitized.getpixel((24, 32)) == (0, 0, 0)
+
+
+def test_opaque_region_with_two_ocr_pii_hits_is_private_document(tmp_path):
+    _, client, token = make_client(tmp_path)
+    image = Image.new("RGB", (1000, 220), "white")
+    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 36)
+    draw = ImageDraw.Draw(image)
+    draw.text((20, 20), GROUND_TRUTH, font=font, fill="black")
+    draw.text((20, 90), "X12345678", font=font, fill="black")
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    body = request_body("")
+    body["dom"]["nodes"] = []
+    body["dom"]["opaque"] = [{"kind": "img", "box": {"x": 0, "y": 0, "w": 1000, "h": 220}}]
+    body["screenshot_png_base64"] = base64.b64encode(output.getvalue()).decode("ascii")
+    body["viewport"].update({"w": 1000, "h": 220})
+
+    response = client.post("/v1/observe", json=body, headers=headers(token))
+
+    assert response.status_code == 200
+    assert GROUND_TRUTH not in response.text
+    detections = client.post("/v1/analyze", json=body, headers=headers(token)).json()["detections"]
+    documents = [item for item in detections if item["kind"] == "PRIVATE_DOCUMENT"]
+    assert len(documents) == 1
+    assert set(documents[0]["sources"]) == {"document", "ocr"}
+    assert {item["kind"] for item in detections} == {"PRIVATE_DOCUMENT"}
+    sanitized = Image.open(io.BytesIO(base64.b64decode(response.json()["sanitized_png_base64"])))
+    assert sanitized.getpixel((500, 110)) == (0, 0, 0)
 
 
 def test_ocr_threshold_does_not_disable_safe_observation_redaction(tmp_path):

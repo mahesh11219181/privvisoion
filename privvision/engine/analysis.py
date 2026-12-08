@@ -14,7 +14,7 @@ from typing import Iterable
 
 from PIL import Image, ImageFilter
 
-from .schemas import AnalysisRequest, Box, DOMAnalysisRequest, Detection
+from .schemas import AnalysisRequest, Box, DOMAnalysisRequest, Detection, TextSpan
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     "emails": re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
@@ -86,6 +86,8 @@ def _redact_text(
     source: str,
     region_type: str,
     confidence: float,
+    spans: list[TextSpan] | None = None,
+    dpr: float = 1.0,
 ) -> tuple[str, list[Candidate]]:
     replacements: list[tuple[int, int, str]] = []
     candidates: list[Candidate] = []
@@ -108,7 +110,7 @@ def _redact_text(
         candidates.append(
             Candidate(
                 kind=kind,
-                box=box,
+                box=_match_box(start, end, box, spans, dpr),
                 confidence=confidence,
                 source=source,
                 text_hash=digest_text(raw_value, secret),
@@ -119,6 +121,27 @@ def _redact_text(
     for start, end, value in reversed(replacements):
         text = f"{text[:start]}{value}{text[end:]}"
     return text, candidates
+
+
+def _match_box(
+    start: int,
+    end: int,
+    fallback: Box,
+    spans: list[TextSpan] | None,
+    dpr: float,
+) -> Box:
+    matching = [
+        span.box
+        for span in spans or ()
+        if span.start < end and span.end > start
+    ]
+    if not matching:
+        return fallback
+    left = min(span.x for span in matching) * dpr
+    top = min(span.y for span in matching) * dpr
+    right = max(span.x + span.w for span in matching) * dpr
+    bottom = max(span.y + span.h for span in matching) * dpr
+    return Box(x=left, y=top, w=right - left, h=bottom - top)
 
 
 def _clip_box(box: Box, width: int, height: int) -> Box | None:
@@ -144,9 +167,7 @@ def _fuse(candidates: list[Candidate]) -> list[Candidate]:
     for candidate in candidates:
         for prior in fused:
             if prior.kind == candidate.kind and _overlap_ratio(prior.box, candidate.box) >= 0.6:
-                for source in candidate.sources or [candidate.source]:
-                    if source not in prior.sources:
-                        prior.sources.append(source)
+                _merge_evidence(prior, candidate)
                 prior.box = Box(
                     x=min(prior.box.x, candidate.box.x),
                     y=min(prior.box.y, candidate.box.y),
@@ -162,6 +183,32 @@ def _fuse(candidates: list[Candidate]) -> list[Candidate]:
             candidate.sources = candidate.sources or [candidate.source]
             fused.append(candidate)
     return fused
+
+
+def _merge_evidence(prior: Candidate, candidate: Candidate) -> None:
+    prior_sources = prior.sources or [prior.source]
+    candidate_sources = candidate.sources or [candidate.source]
+    if any(source not in prior_sources for source in candidate_sources):
+        prior.confidence = 1 - (1 - prior.confidence) * (1 - candidate.confidence)
+    else:
+        prior.confidence = max(prior.confidence, candidate.confidence)
+    for source in candidate_sources:
+        if source not in prior_sources:
+            prior_sources.append(source)
+    prior.sources = prior_sources
+
+
+def _absorb_private_documents(candidates: list[Candidate]) -> list[Candidate]:
+    documents = [candidate for candidate in candidates if candidate.kind == "PRIVATE_DOCUMENT"]
+    absorbed: set[int] = set()
+    for document in documents:
+        for candidate in candidates:
+            if candidate is document or candidate.kind == "PRIVATE_DOCUMENT":
+                continue
+            if _overlap_ratio(candidate.box, document.box) >= 0.6:
+                _merge_evidence(document, candidate)
+                absorbed.add(id(candidate))
+    return [candidate for candidate in candidates if id(candidate) not in absorbed]
 
 
 def _opaque_region(box: Box, opaque: list, dpr: float) -> str:
@@ -249,6 +296,8 @@ def _process_dom(
             source="dom",
             region_type="text",
             confidence=0.99,
+            spans=node.spans,
+            dpr=dpr,
         )
         safe_text.append(clean_text)
         redaction_candidates.extend(redactions)
@@ -260,6 +309,8 @@ def _process_dom(
             source="dom",
             region_type="text",
             confidence=0.99,
+            spans=node.spans,
+            dpr=dpr,
         )
         candidates.extend(found)
 
@@ -314,8 +365,8 @@ def _process_dom(
 def _active(candidates: list[Candidate], threshold: float) -> list[Candidate]:
     return [
         item
-        for item in _fuse(candidates)
-        if item.confidence >= threshold or item.kind in {"credential", "document"}
+        for item in _fuse(_absorb_private_documents(candidates))
+        if item.confidence >= threshold or item.kind in {"credential", "PRIVATE_DOCUMENT"}
     ]
 
 
@@ -371,6 +422,22 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
     ocr_rows = _ocr(png_bytes)
     text_for_document_test: list[str] = []
     opaque_text: dict[int, list[str]] = {index: [] for index in range(len(request.dom.opaque))}
+    opaque_pii_candidates: dict[int, list[Candidate]] = {
+        index: [
+            candidate
+            for candidate in redaction_candidates
+            if _overlap_ratio(
+                candidate.box,
+                Box(
+                    x=element.box.x * dpr,
+                    y=element.box.y * dpr,
+                    w=element.box.w * dpr,
+                    h=element.box.h * dpr,
+                ),
+            ) > 0
+        ]
+        for index, element in enumerate(request.dom.opaque)
+    }
     for row in ocr_rows:
         text = row.get("text", "").strip()
         try:
@@ -383,6 +450,7 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             continue
         pixel_box = Box(x=float(left), y=float(top), w=float(width), h=float(height))
         text_for_document_test.append(text)
+        overlapping_regions = []
         for index, element in enumerate(request.dom.opaque):
             opaque_box = Box(
                 x=element.box.x * dpr,
@@ -392,6 +460,7 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
             )
             if _overlap_ratio(pixel_box, opaque_box) > 0:
                 opaque_text[index].append(text)
+                overlapping_regions.append(index)
         safe_word, redactions = _redact_text(
             text,
             enabled_categories=_SENSITIVE_CATEGORIES,
@@ -403,6 +472,8 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
         )
         safe_text.append(safe_word)
         redaction_candidates.extend(redactions)
+        for index in overlapping_regions:
+            opaque_pii_candidates[index].extend(redactions)
         _, found = _redact_text(
             text,
             enabled_categories=enabled_categories,
@@ -414,15 +485,18 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
         )
         candidates.extend(found)
 
-    matched_regions = [
-        request.dom.opaque[index]
-        for index, text in opaque_text.items()
-        if _DOCUMENT_CUE.search(" ".join(text))
-    ]
-    if matched_regions:
-        for element in matched_regions:
+    for index, element in enumerate(request.dom.opaque):
+        hits: list[Candidate] = []
+        for candidate in opaque_pii_candidates[index]:
+            if not any(
+                prior.kind == candidate.kind and _overlap_ratio(prior.box, candidate.box) >= 0.6
+                for prior in hits
+            ):
+                hits.append(candidate)
+        has_document_cue = bool(_DOCUMENT_CUE.search(" ".join(opaque_text[index])))
+        if has_document_cue or len(hits) >= 2:
             document = Candidate(
-                kind="document",
+                kind="PRIVATE_DOCUMENT",
                 box=Box(
                     x=element.box.x * dpr,
                     y=element.box.y * dpr,
@@ -431,19 +505,19 @@ def analyze(request: AnalysisRequest, secret: bytes) -> AnalysisResult:
                 ),
                 confidence=0.85,
                 source="document",
-                text_hash=digest_text("document", secret),
+                text_hash=digest_text("PRIVATE_DOCUMENT", secret),
                 region_type="document",
             )
             redaction_candidates.append(document)
             if "documents" in enabled_categories:
                 candidates.append(document)
-    elif not request.dom.opaque and _DOCUMENT_CUE.search(" ".join(text_for_document_test)):
+    if not request.dom.opaque and _DOCUMENT_CUE.search(" ".join(text_for_document_test)):
         document = Candidate(
-            kind="document",
+            kind="PRIVATE_DOCUMENT",
             box=Box(x=0, y=0, w=float(image.width), h=float(image.height)),
             confidence=0.85,
             source="document",
-            text_hash=digest_text("document", secret),
+            text_hash=digest_text("PRIVATE_DOCUMENT", secret),
             region_type="document",
         )
         redaction_candidates.append(document)

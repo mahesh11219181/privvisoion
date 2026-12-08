@@ -133,11 +133,11 @@ def test_extension_sanitizes_dom_images_canvas_and_offline_state(tmp_path):
                 "detection_kinds": [(item["kind"], item["sources"]) for item in analysis["detections"]],
                 "safe_text_shapes": [(len(item), "@" in item, "[EMAIL]" in item) for item in analysis["safe_text"]],
             }
-            assert any(item["region_type"] == "img" for item in analysis["detections"])
-            assert any(item["kind"] == "account_number" for item in analysis["detections"]), [
-                (item["kind"], item["sources"], item["region_type"]) for item in analysis["detections"]
-            ]
-            assert sum(item["kind"] == "document" for item in analysis["detections"]) >= 2
+            email_detection = next(item for item in analysis["detections"] if item["kind"] == "email")
+            assert email_detection["box"]["x"] > 24
+            assert sum(item["kind"] == "PRIVATE_DOCUMENT" for item in analysis["detections"]) >= 2
+            assert all(item["region_type"] == "document" for item in analysis["detections"] if item["kind"] == "PRIVATE_DOCUMENT")
+            assert not any(item["kind"] == "account_number" for item in analysis["detections"])
             assert "Enrollment: July 2024" in analysis["safe_text"]
             for secret in GROUND_TRUTH:
                 assert secret not in json.dumps(analysis["safe_text"])

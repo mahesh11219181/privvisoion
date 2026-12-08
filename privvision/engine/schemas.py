@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Category = Literal[
     "names",
@@ -37,6 +37,25 @@ class Box(StrictModel):
 class TextNode(StrictModel):
     text: str = Field(max_length=10000)
     box: Box
+    spans: list[TextSpan] = Field(default_factory=list, max_length=1000)
+
+    @model_validator(mode="after")
+    def spans_fit_text(self):
+        if any(span.end > len(self.text) for span in self.spans):
+            raise ValueError("Text span exceeds its node text")
+        return self
+
+
+class TextSpan(StrictModel):
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    box: Box
+
+    @model_validator(mode="after")
+    def end_after_start(self):
+        if self.end <= self.start:
+            raise ValueError("Text span end must be after its start")
+        return self
 
 
 class OpaqueElement(StrictModel):

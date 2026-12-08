@@ -64,6 +64,7 @@ function explanation(kind) {
     name: "name following a name label",
     credential: "password field",
     document: "document-like content",
+    PRIVATE_DOCUMENT: "document identified by text or multiple sensitive findings",
   };
   return `Masked because the local engine found ${reasons[kind] || "sensitive-looking content"}.`;
 }
