@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
 from privvision.engine.app import create_app
+from privvision.engine.config import load_or_create_token
 
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,}$")
 GROUND_TRUTH = "jane.private@example.test"
@@ -63,12 +64,10 @@ def headers(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_token_created_securely_and_required_for_api(tmp_path):
-    app, client, token = make_client(tmp_path)
-    token_file = tmp_path / "pairing-token"
+def test_token_created_and_required_for_api(tmp_path):
+    _, client, token = make_client(tmp_path)
     assert TOKEN_PATTERN.fullmatch(token)
-    assert token_file.read_text().strip() == token
-    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert load_or_create_token(tmp_path) == token
 
     assert client.get("/v1/health").status_code == 401
     assert client.get("/v1/health", headers=headers("incorrect")).status_code == 401

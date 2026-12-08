@@ -6,13 +6,51 @@ PrivVision is a local-first browser privacy prototype. Its Python engine detects
 
 ## Five-step quick start (Ubuntu/Kubuntu)
 
-1. From the project folder run `bash setup.sh`. It creates an isolated Python environment under `~/.local/share/privvision/venv`, installs RapidOCR, ONNX Runtime, and OpenCV YuNet support, downloads and verifies the face model, and builds `extension/dist/` plus `extension/privvision-extension.zip`. Python 3.11+ and internet access are required for initial package/model downloads; OCR models are installed with the Python package.
+1. From the project folder run `bash setup.sh`. It creates an isolated Python environment in the platform's user data directory, installs RapidOCR, ONNX Runtime, and OpenCV YuNet support, downloads and verifies the face model, and builds `extension/dist/` plus `extension/privvision-extension.zip`. Python 3.11+ and internet access are required for initial package/model downloads; OCR models are installed with the Python package.
 2. In Chrome/Chromium, open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select this project's `extension/dist` folder. Copy the extension ID shown on its card.
-3. In a terminal run `~/.local/bin/privvision-engine pair --extension-id YOUR_EXTENSION_ID`, then `~/.local/bin/privvision-engine start`. Pairing creates a random token in `~/.config/privvision/pairing-token` with owner-only permissions.
+3. In a terminal run `~/.local/bin/privvision-engine pair --extension-id YOUR_EXTENSION_ID`, then `~/.local/bin/privvision-engine start`. Pairing stores a random token in the OS credential store when available.
 4. Open the extension **Options**, enter `http://127.0.0.1:8765` and the token printed by `pair`, then select **Pair**. Open the popup on a site and choose **Enable protection on this site**; approve the browser's site-access prompt. You can optionally grant access to all sites from Options.
 5. Reload or revisit that page. The popup shows engine and protection status; open the side panel for the safe observation and findings.
 
 The extension asks for site access only when you opt in to an individual site or all sites. Browser restrictions prevent extensions from inspecting some internal browser pages. An extension reload or reinstall can change its ID; pair again if the ID changes.
+
+## Install on Windows and macOS
+
+The Ubuntu `setup.sh` script is intentionally Linux-specific. On Windows, use PowerShell:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[desktop]"
+.\.venv\Scripts\python.exe extension\package.py
+.\.venv\Scripts\privvision-engine.exe doctor
+.\.venv\Scripts\privvision-engine.exe pair --extension-id YOUR_EXTENSION_ID
+.\.venv\Scripts\privvision-engine.exe start
+```
+
+On macOS:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e ".[desktop]"
+.venv/bin/python extension/package.py
+.venv/bin/privvision-engine doctor
+.venv/bin/privvision-engine pair --extension-id YOUR_EXTENSION_ID
+.venv/bin/privvision-engine start
+```
+
+On Windows, keyring uses the OS credential store; on macOS, it uses Keychain; on Linux, it uses a supported Secret Service backend. If no keyring backend is available (common in headless Linux sessions), PrivVision warns and falls back to a file in the platformdirs config directory. That fallback is owner-only on POSIX and inherits the current user's profile ACL on Windows. The config and data locations are printed by `privvision-engine doctor`.
+
+All three platforms provide `privvision-engine autostart install|remove|status` (Task Scheduler on Windows, a LaunchAgent on macOS, and a user systemd unit on Linux). Install the optional tray app with `pip install -e ".[desktop]"`, then run `privvision-engine tray`; Linux desktops need a compatible tray/GTK environment.
+
+### CI coverage by operating system
+
+The [GitHub Actions workflow](.github/workflows/tests.yml) configures the same checks on each runner:
+
+- **Ubuntu:** build the extension, install Playwright Chromium and Linux runtime libraries, run all pytest tests (including browser E2E), then run the Node extension tests. This checkout has been validated locally on Linux.
+- **Windows:** build the extension, install Playwright Chromium, run all pytest tests (including browser E2E), then run the Node extension tests. A Windows runner result has not been observed in this checkout.
+- **macOS:** build the extension, install Playwright Chromium, run all pytest tests (including browser E2E), then run the Node extension tests. A macOS runner result has not been observed in this checkout.
+
+The workflow configuration is not evidence that a runner passed. Check the Actions run status before treating Windows or macOS as validated.
 
 ## Screenshots and demo
 
@@ -28,7 +66,7 @@ The extension build uses only Python's standard library:
 python3 extension/package.py
 ```
 
-Load `extension/dist/` unpacked, or distribute `extension/privvision-extension.zip`. Extension unit tests use Node's built-in test runner: `node --test extension/test/*.test.mjs`. Run the full Python suite with `.venv/bin/python -m pytest -q`. The Chromium extension E2E test additionally needs Playwright and its Chromium browser; install the `e2e` extra and browser in a development environment, build the extension, then run `.venv/bin/python -m pytest -q tests/test_extension_e2e.py`.
+Load `extension/dist/` unpacked, or distribute `extension/privvision-extension.zip`. Extension unit tests use Node's built-in test runner: `node --test extension/test/*.test.mjs`. Run the full Python suite with `.venv/bin/python -m pytest -q` on Linux/macOS or `.\.venv\Scripts\python.exe -m pytest -q` on Windows. The Chromium extension E2E test additionally needs Playwright and its Chromium browser; install the `e2e` extra and browser in a development environment, build the extension, then run the full Python suite.
 
 ## CLI and service
 
@@ -40,7 +78,9 @@ privvision-engine status
 privvision-engine stop
 ```
 
-`start --foreground` runs in the current terminal. The engine is loopback-only, requires its bearer token on every API route, limits request size and rate, restricts CORS to the paired extension origin, and disables HTTP access logging. It does not write request bodies, screenshots, or detected raw text to disk or logs. Pairing tokens and settings are stored under `~/.config/privvision/`; the extension stores settings and sanitized observations in local extension storage. A raw comparison screenshot is held in service-worker memory only.
+`start --foreground` runs in the current terminal. The engine is loopback-only, requires its bearer token on every API route, limits request size and rate, restricts CORS to the paired extension origin, and disables HTTP access logging. It does not write request bodies, screenshots, or detected raw text to disk or logs. Pairing tokens use the OS credential store when available, while settings and runtime files use the platformdirs config directory; the extension stores settings and sanitized observations in local extension storage. A raw comparison screenshot is held in service-worker memory only.
+
+Use `privvision-engine autostart install` to configure the native login-start mechanism, or `privvision-engine tray` for the optional desktop controls. The token is stored in the OS credential store when available; see the platform install section for the documented fallback behavior.
 
 An optional user service unit is in `packaging/systemd/privvision.service`. Install and enable it with:
 
@@ -67,12 +107,12 @@ For safe text and image output, recognized sensitive patterns are redacted even 
 
 ## Troubleshooting
 
-- **Engine offline:** run `privvision-engine status`; if stopped, use `privvision-engine start`. Check `~/.config/privvision/engine.log` for startup errors; it contains server diagnostics, not request bodies.
+- **Engine offline:** run `privvision-engine status`; if stopped, use `privvision-engine start`. Check `engine.log` in the config directory shown by `privvision-engine doctor`; it contains server diagnostics, not request bodies.
 - **Pairing rejected:** confirm the configured extension ID matches the value in `chrome://extensions`, restart the engine after pairing, and enter the token shown by the CLI.
 - **No page masks:** grant site access in the popup or enable sites in Options, then reload the page. Internal browser pages and some restricted contexts cannot be inspected.
-- **OCR unavailable:** RapidOCR is installed by the normal setup. `privvision-engine doctor` reports the active backend. Tesseract is only an optional fallback: install it with `sudo apt install tesseract-ocr` if desired.
+- **OCR unavailable:** RapidOCR is installed by the normal setup. `privvision-engine doctor` reports the active backend and the OS-appropriate Tesseract install command for the optional fallback.
 - **Face detector unavailable:** reinstall the engine dependencies with `pip install -e .`, then run `privvision-engine doctor` while online to download the model into the per-user data directory. The model SHA-256 is verified before use.
-- **Chromium launch dependencies:** for the E2E browser, install the libraries reported by `privvision-engine doctor` and the Playwright Chromium browser.
+- **Chromium launch dependencies:** for the E2E browser, install the libraries reported by `privvision-engine doctor` on Linux and the Playwright Chromium browser on any platform.
 
 ## Limitations
 

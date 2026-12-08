@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import platform
 import re
 import shutil
 import socket
 
 import httpx
 
-from privvision.engine.cli import main
+from privvision.engine.cli import _tesseract_install_command, main
+from privvision.engine.config import load_or_create_token
 
 
 def free_port():
@@ -22,7 +24,7 @@ def test_pair_configures_exact_extension_origin_and_token(tmp_path, capsys):
     token = re.search(r"Pairing token: ([A-Za-z0-9_-]+)", output).group(1)
     assert len(token) >= 40
     assert (tmp_path / "extension-id").read_text() == extension_id
-    assert (tmp_path / "extension-id").stat().st_mode & 0o777 == 0o600
+    assert load_or_create_token(tmp_path) == token
 
 
 def test_start_status_stop_and_logs_do_not_contain_request_pii(tmp_path, capsys):
@@ -31,7 +33,7 @@ def test_start_status_stop_and_logs_do_not_contain_request_pii(tmp_path, capsys)
     assert main(["pair", "--config-dir", str(tmp_path), "--extension-id", extension_id]) == 0
     capsys.readouterr()
     assert main(["start", "--config-dir", str(tmp_path), "--port", str(port)]) == 0
-    token = (tmp_path / "pairing-token").read_text().strip()
+    token = load_or_create_token(tmp_path)
     secret = "local.private@example.test"
     assert main(["status", "--config-dir", str(tmp_path), "--port", str(port)]) == 0
     try:
@@ -90,6 +92,8 @@ def test_doctor_reports_runtime_checks_and_repair_commands(tmp_path, capsys):
         assert "OK OCR fallback: tesseract" in output
     else:
         assert "INFO OCR fallback: Tesseract is optional" in output
+        assert _tesseract_install_command() in output
     assert "OK port: 127.0.0.1:" in output
     assert "OK face detection: yunet model verified" in output
-    assert "sudo apt install" in output
+    if platform.system() == "Linux":
+        assert "Chromium runtime repair" in output

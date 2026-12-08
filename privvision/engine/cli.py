@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
-import signal
 import shutil
 import socket
 import subprocess
@@ -13,6 +13,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import psutil
+
+from .autostart import autostart_backend
 from .config import config_dir as default_config_dir, load_or_create_token
 from .config import data_dir
 from .face import YuNetFaceBackend, ensure_yunet_model
@@ -31,11 +34,8 @@ def _token_for(config_dir: Path) -> str:
 
 
 def _health(port: int, config_dir: Path) -> bool:
-    token_file = config_dir / "pairing-token"
-    if not token_file.exists():
-        return False
     try:
-        token = token_file.read_text(encoding="ascii").strip()
+        token = _token_for(config_dir)
         request = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/health",
             headers={"Authorization": f"Bearer {token}"},
@@ -58,15 +58,11 @@ def _pid_file(config_dir: Path) -> Path:
 
 
 def _process_matches(pid: int) -> bool:
-    command_line = Path(f"/proc/{pid}/cmdline")
     try:
-        arguments = command_line.read_bytes().split(b"\0")
-    except OSError:
+        arguments = psutil.Process(pid).cmdline()
+    except psutil.Error:
         return False
-    return (
-        b"privvision.engine.cli" in arguments
-        and b"_serve" in arguments
-    )
+    return "privvision.engine.cli" in arguments and "_serve" in arguments
 
 
 def _serve(port: int, config_dir: Path) -> int:
@@ -121,6 +117,11 @@ def _start(port: int, config_dir: Path, background: bool) -> int:
     extension_id_path = config_dir / "extension-id"
     if extension_id_path.exists():
         environment["PRIVVISION_EXTENSION_ID"] = extension_id_path.read_text(encoding="ascii").strip()
+    process_options = {"start_new_session": True}
+    if os.name == "nt":
+        process_options = {
+            "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        }
     with log_path.open("a", encoding="utf-8") as log:
         process = subprocess.Popen(
             command,
@@ -128,8 +129,8 @@ def _start(port: int, config_dir: Path, background: bool) -> int:
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
             close_fds=True,
+            **process_options,
         )
     pid_path = _pid_file(config_dir)
     pid_path.write_text(str(process.pid), encoding="ascii")
@@ -157,15 +158,21 @@ def _stop(config_dir: Path) -> int:
         pid_path.unlink(missing_ok=True)
         print("The saved process is no longer a PrivVision engine.")
         return 0
-    os.kill(pid, signal.SIGTERM)
-    for _ in range(50):
-        if not _process_matches(pid):
-            pid_path.unlink(missing_ok=True)
-            print("PrivVision stopped.")
-            return 0
-        time.sleep(0.1)
-    print("PrivVision did not stop in time; inspect the engine process.", file=sys.stderr)
-    return 1
+    try:
+        process = psutil.Process(pid)
+        process.terminate()
+        process.wait(timeout=5)
+    except psutil.NoSuchProcess:
+        pass
+    except psutil.TimeoutExpired:
+        print("PrivVision did not stop in time; inspect the engine process.", file=sys.stderr)
+        return 1
+    except psutil.Error as error:
+        print(f"Could not stop PrivVision: {error}", file=sys.stderr)
+        return 1
+    pid_path.unlink(missing_ok=True)
+    print("PrivVision stopped.")
+    return 0
 
 
 def _status(port: int, config_dir: Path) -> int:
@@ -214,17 +221,17 @@ def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
         else:
             print(
                 "INFO OCR fallback: Tesseract is optional; install with "
-                "`sudo apt install tesseract-ocr` to enable it."
+                f"`{_tesseract_install_command()}` to enable it."
             )
     else:
         print(
             "MISSING OCR: install RapidOCR with `pip install -e .` "
-            "or install Tesseract with `sudo apt install tesseract-ocr`."
+            f"or install Tesseract with `{_tesseract_install_command()}`."
         )
         problems += 1
 
     if active_ocr and active_ocr.name == "tesseract":
-        tesseract = shutil.which("tesseract")
+        tesseract = shutil.which("tesseract") or shutil.which("tesseract.exe")
         try:
             if tesseract is None:
                 raise OSError("Tesseract executable is missing")
@@ -240,21 +247,22 @@ def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
             print("WARN OCR: Tesseract could not be queried.")
             problems += 1
 
-    browser = next(
-        (shutil.which(name) for name in ("chromium", "chromium-browser", "google-chrome") if shutil.which(name)),
-        None,
-    )
+    browser = _browser_executable()
     if browser:
         print(f"OK browser: {browser}")
     else:
-        print("WARN browser: Chromium is not installed. Kubuntu: sudo apt install chromium")
+        repair = {
+            "Windows": "install Chrome or Chromium and add it to PATH",
+            "Darwin": "install Chrome or Chromium",
+        }.get(platform.system(), "Kubuntu: sudo apt install chromium")
+        print(f"WARN browser: Chromium is not installed; {repair}")
 
     try:
         model_path = ensure_yunet_model(model_dir)
         backend = YuNetFaceBackend(model_path)
         print(f"OK face detection: {backend.name} model verified in {model_dir}")
     except ImportError:
-        print("UNAVAILABLE face detection: install with: pip install 'privvision[face]'")
+        print("UNAVAILABLE face detection: reinstall engine dependencies with `pip install -e .`")
     except RuntimeError as error:
         print(f"UNAVAILABLE face detection: {error}")
         problems += 1
@@ -268,12 +276,85 @@ def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
         problems += 1
 
     print(f"Config: {config_dir}")
-    print(
-        "Chromium runtime repair (if it fails to launch): "
-        "sudo apt install libnss3 libatk1.0-0 libatk-bridge2.0-0 libx11-xcb1 "
-        "libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2"
-    )
+    if platform.system() == "Linux":
+        print(
+            "Chromium runtime repair (if it fails to launch): "
+            "sudo apt install libnss3 libatk1.0-0 libatk-bridge2.0-0 libx11-xcb1 "
+            "libxcomposite1 libxdamage1 libxrandr2 libgbm1 libasound2"
+        )
     return 1 if problems else 0
+
+
+def _tesseract_install_command() -> str:
+    return {
+        "Windows": "install Tesseract OCR and add its folder to PATH",
+        "Darwin": "brew install tesseract",
+    }.get(platform.system(), "sudo apt install tesseract-ocr")
+
+
+def _browser_executable() -> str | None:
+    system = platform.system()
+    names = {
+        "Windows": ("chrome.exe", "chromium.exe"),
+        "Darwin": ("chromium", "google-chrome", "Google Chrome"),
+    }.get(system, ("chromium", "chromium-browser", "google-chrome"))
+    executable = next((shutil.which(name) for name in names if shutil.which(name)), None)
+    if executable:
+        return executable
+
+    if system == "Windows":
+        roots = (
+            Path(os.environ.get("PROGRAMFILES", "C:/Program Files")),
+            Path(os.environ.get("PROGRAMFILES(X86)", "C:/Program Files (x86)")),
+            Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")),
+        )
+        candidates = [
+            root / "Google/Chrome/Application/chrome.exe"
+            for root in roots
+        ] + [
+            root / "Chromium/Application/chrome.exe"
+            for root in roots
+        ]
+    elif system == "Darwin":
+        candidates = [
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            Path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            Path.home() / "Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    else:
+        return None
+    return next((str(candidate) for candidate in candidates if candidate.is_file()), None)
+
+
+def _manage_autostart(action: str, config_dir: Path) -> int:
+    try:
+        backend = autostart_backend(config_dir)
+        if action == "install":
+            backend.install()
+            print("PrivVision autostart installed.")
+        elif action == "remove":
+            backend.remove()
+            print("PrivVision autostart removed.")
+        elif backend.is_installed():
+            print("PrivVision autostart is installed.")
+        else:
+            print("PrivVision autostart is not installed.")
+        return 0
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        print(f"Could not manage autostart: {error}", file=sys.stderr)
+        return 1
+
+
+def _run_tray(config_dir: Path, port: int) -> int:
+    from .tray import run_tray
+
+    try:
+        run_tray(config_dir, port)
+    except (ImportError, NotImplementedError, OSError, RuntimeError) as error:
+        print(f"Could not start the tray app: {error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -304,6 +385,16 @@ def main(argv: list[str] | None = None) -> int:
     doctor_parser.add_argument("--config-dir", type=Path, default=config_dir)
     doctor_parser.add_argument("--model-dir", type=Path, default=data_dir() / "models")
 
+    autostart_parser = subparsers.add_parser("autostart", help="manage OS login startup")
+    autostart_parser.add_argument("--config-dir", type=Path, default=config_dir)
+    autostart_actions = autostart_parser.add_subparsers(dest="autostart_action", required=True)
+    for action in ("install", "remove", "status"):
+        autostart_actions.add_parser(action)
+
+    tray_parser = subparsers.add_parser("tray", help="open the optional desktop tray app")
+    tray_parser.add_argument("--port", type=int, default=default_port)
+    tray_parser.add_argument("--config-dir", type=Path, default=config_dir)
+
     serve_parser = subparsers.add_parser("_serve", help=argparse.SUPPRESS)
     serve_parser.add_argument("--port", type=int, required=True)
     serve_parser.add_argument("--config-dir", type=Path, required=True)
@@ -319,6 +410,10 @@ def main(argv: list[str] | None = None) -> int:
         return _pair(arguments.config_dir, arguments.extension_id)
     if arguments.command == "doctor":
         return _doctor(arguments.port, arguments.config_dir, arguments.model_dir)
+    if arguments.command == "autostart":
+        return _manage_autostart(arguments.autostart_action, arguments.config_dir)
+    if arguments.command == "tray":
+        return _run_tray(arguments.config_dir, arguments.port)
     return _serve(arguments.port, arguments.config_dir)
 
 
