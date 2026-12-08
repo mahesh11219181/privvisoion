@@ -5,11 +5,6 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 VENV="${HOME}/.local/share/privvision/venv"
 BIN="${HOME}/.local/bin"
 
-if ! command -v tesseract >/dev/null 2>&1; then
-  sudo apt-get update
-  sudo apt-get install -y tesseract-ocr
-fi
-
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
   for candidate in python3.12 python3.11 python3; do
@@ -32,7 +27,7 @@ fi
 
 "$PYTHON_BIN" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --upgrade pip
-"$VENV/bin/python" -m pip install -e "${ROOT}[face]"
+"$VENV/bin/python" -m pip install -e "$ROOT"
 "$PYTHON_BIN" "$ROOT/extension/package.py"
 mkdir -p "$BIN"
 ln -sf "$VENV/bin/privvision-engine" "$BIN/privvision-engine"

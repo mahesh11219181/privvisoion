@@ -16,6 +16,7 @@ from pathlib import Path
 from .config import config_dir as default_config_dir, load_or_create_token
 from .config import data_dir
 from .face import YuNetFaceBackend, ensure_yunet_model
+from .ocr import get_default_ocr_service
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 
@@ -199,9 +200,34 @@ def _pair(config_dir: Path, extension_id: str | None) -> int:
 
 def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
     problems = 0
-    tesseract = shutil.which("tesseract")
-    if tesseract:
+    ocr_backend = get_default_ocr_service()
+    active_ocr = ocr_backend.active_backend
+    if active_ocr:
+        print(f"OK OCR: active backend {active_ocr.name}")
+        if ocr_backend.fallback_backend:
+            print(f"OK OCR fallback: {ocr_backend.fallback_backend.name}")
+        elif active_ocr.name != "rapidocr":
+            print(
+                "UNAVAILABLE OCR fallback: RapidOCR could not start; "
+                "install the core packages again or inspect startup diagnostics."
+            )
+        else:
+            print(
+                "INFO OCR fallback: Tesseract is optional; install with "
+                "`sudo apt install tesseract-ocr` to enable it."
+            )
+    else:
+        print(
+            "MISSING OCR: install RapidOCR with `pip install -e .` "
+            "or install Tesseract with `sudo apt install tesseract-ocr`."
+        )
+        problems += 1
+
+    if active_ocr and active_ocr.name == "tesseract":
+        tesseract = shutil.which("tesseract")
         try:
+            if tesseract is None:
+                raise OSError("Tesseract executable is missing")
             version = subprocess.run(
                 [tesseract, "--version"],
                 check=True,
@@ -209,13 +235,10 @@ def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
                 text=True,
                 timeout=5,
             ).stdout.splitlines()[0]
-            print(f"OK OCR: {version}")
+            print(f"INFO OCR version: {version}")
         except (OSError, subprocess.SubprocessError, IndexError):
             print("WARN OCR: Tesseract could not be queried.")
             problems += 1
-    else:
-        print("MISSING OCR: install with: sudo apt install tesseract-ocr")
-        problems += 1
 
     browser = next(
         (shutil.which(name) for name in ("chromium", "chromium-browser", "google-chrome") if shutil.which(name)),

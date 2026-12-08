@@ -36,6 +36,18 @@ def test_repeated_same_source_does_not_inflate_confidence():
     assert fused[0].confidence == 0.6
 
 
+def test_fusion_keeps_the_tighter_box_when_a_broad_region_contains_it():
+    tight = Box(x=76, y=4, w=188, h=18)
+    broad = Box(x=20, y=0, w=360, h=28)
+    fused = _fuse([
+        candidate("email", "dom", 0.99, tight),
+        candidate("email", "ocr", 0.95, broad),
+    ])
+
+    assert len(fused) == 1
+    assert fused[0].box == tight
+
+
 def test_private_document_absorbs_overlapping_pii_and_combines_evidence():
     document = candidate(
         "PRIVATE_DOCUMENT",

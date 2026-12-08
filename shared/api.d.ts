@@ -25,6 +25,18 @@ export interface Viewport {
   scrollY: number;
 }
 
+export interface HealthResponse {
+  status: string;
+  version: string;
+  ocr_ok: boolean;
+  face_backend: string;
+  models: {
+    ocr: string | null;
+    ocr_fallback: string | null;
+    face: string | null;
+  };
+}
+
 export interface AnalysisRequest {
   url: string;
   viewport: Viewport;

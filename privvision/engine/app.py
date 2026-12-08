@@ -7,7 +7,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import subprocess
 import time
 from collections import OrderedDict, defaultdict, deque
@@ -20,7 +19,8 @@ from fastapi.exceptions import RequestValidationError
 
 from .analysis import AnalysisResult, DOMAnalysisResult, analyze, analyze_dom
 from .config import config_dir as default_config_dir, data_dir, load_or_create_token
-from .face import load_face_backend
+from .face import FaceBackend, load_face_backend
+from .ocr import OCRService, get_default_ocr_service
 from .schemas import (
     AnalysisRequest,
     AnalysisResponse,
@@ -130,7 +130,8 @@ class LocalEngine:
         self,
         request: AnalysisRequest,
         secret: bytes,
-        face_backend,
+        face_backend: FaceBackend | None,
+        ocr_backend: OCRService,
     ) -> AnalysisResult:
         encoded_request = request.model_dump_json().encode("utf-8")
         key = hashlib.sha256(encoded_request).hexdigest()
@@ -145,7 +146,13 @@ class LocalEngine:
                     latency_ms={**cached.latency_ms, "total_ms": 0.0},
                     cache_hit=True,
                 )
-        result = await asyncio.to_thread(analyze, request, secret, face_backend)
+        result = await asyncio.to_thread(
+            analyze,
+            request,
+            secret,
+            face_backend,
+            ocr_backend,
+        )
         async with self.cache_lock:
             self.cache[key] = result
             self.cache.move_to_end(key)
@@ -230,7 +237,8 @@ def create_app(
     app.state.config_dir = directory
     app.state.pairing_token = token
     app.state.engine = engine
-    app.state.ocr_ok = shutil.which("tesseract") is not None
+    app.state.ocr_backend = get_default_ocr_service()
+    app.state.ocr_ok = app.state.ocr_backend.available
     app.state.model_dir = model_dir or data_dir() / "models"
     app.state.face_backend = load_face_backend(app.state.model_dir)
 
@@ -255,7 +263,16 @@ def create_app(
             "ocr_ok": app.state.ocr_ok,
             "face_backend": app.state.face_backend.name if app.state.face_backend else "unavailable",
             "models": {
-                "ocr": "tesseract" if app.state.ocr_ok else None,
+                "ocr": (
+                    app.state.ocr_backend.active_backend.name
+                    if app.state.ocr_backend.active_backend
+                    else None
+                ),
+                "ocr_fallback": (
+                    app.state.ocr_backend.fallback_backend.name
+                    if app.state.ocr_backend.fallback_backend
+                    else None
+                ),
                 "face": "yunet" if app.state.face_backend else None,
             },
         }
@@ -266,6 +283,7 @@ def create_app(
                 body,
                 token.encode("ascii"),
                 app.state.face_backend,
+                app.state.ocr_backend,
             )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error

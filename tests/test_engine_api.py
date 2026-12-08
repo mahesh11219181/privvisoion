@@ -72,7 +72,10 @@ def test_token_created_securely_and_required_for_api(tmp_path):
 
     assert client.get("/v1/health").status_code == 401
     assert client.get("/v1/health", headers=headers("incorrect")).status_code == 401
-    assert client.get("/v1/health", headers=headers(token)).json()["ocr_ok"] is True
+    health = client.get("/v1/health", headers=headers(token)).json()
+    assert health["ocr_ok"] is True
+    assert health["models"]["ocr"] == "rapidocr"
+    assert health["models"]["ocr_fallback"] in (None, "tesseract")
 
 
 def test_analyze_returns_redacted_text_and_hmac_not_raw_pii(tmp_path):
@@ -186,9 +189,9 @@ def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
     observation = response.json()
     assert GROUND_TRUTH not in response.text
     assert "[EMAIL]" in observation["safe_text"]
-    assert "Enrollment:" in observation["safe_text"]
-    assert "July" in observation["safe_text"]
-    assert "2024" in observation["safe_text"]
+    assert any("Enrollment:" in item for item in observation["safe_text"])
+    assert any("July" in item for item in observation["safe_text"])
+    assert any("2024" in item for item in observation["safe_text"])
     sanitized = Image.open(io.BytesIO(base64.b64decode(observation["sanitized_png_base64"])))
     assert sanitized.getpixel((24, 32)) == (0, 0, 0)
 

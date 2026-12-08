@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import base64
-import csv
 import hashlib
 import hmac
 import io
 import re
-import shutil
-import subprocess
 import time
 from dataclasses import dataclass, field
 from typing import Iterable
@@ -15,6 +12,7 @@ from typing import Iterable
 from PIL import Image, ImageFilter
 
 from .face import FaceBackend
+from .ocr import OCRService, get_default_ocr_service
 from .schemas import AnalysisRequest, Box, DOMAnalysisRequest, Detection, TextSpan
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
@@ -169,14 +167,7 @@ def _fuse(candidates: list[Candidate]) -> list[Candidate]:
         for prior in fused:
             if prior.kind == candidate.kind and _overlap_ratio(prior.box, candidate.box) >= 0.6:
                 _merge_evidence(prior, candidate)
-                prior.box = Box(
-                    x=min(prior.box.x, candidate.box.x),
-                    y=min(prior.box.y, candidate.box.y),
-                    w=max(prior.box.x + prior.box.w, candidate.box.x + candidate.box.w)
-                    - min(prior.box.x, candidate.box.x),
-                    h=max(prior.box.y + prior.box.h, candidate.box.y + candidate.box.h)
-                    - min(prior.box.y, candidate.box.y),
-                )
+                prior.box = _fused_box(prior.box, candidate.box)
                 if candidate.region_type == "document":
                     prior.region_type = "document"
                 break
@@ -184,6 +175,30 @@ def _fuse(candidates: list[Candidate]) -> list[Candidate]:
             candidate.sources = candidate.sources or [candidate.source]
             fused.append(candidate)
     return fused
+
+
+def _fused_box(first: Box, second: Box) -> Box:
+    first_contains_second = (
+        first.x <= second.x
+        and first.y <= second.y
+        and first.x + first.w >= second.x + second.w
+        and first.y + first.h >= second.y + second.h
+    )
+    second_contains_first = (
+        second.x <= first.x
+        and second.y <= first.y
+        and second.x + second.w >= first.x + first.w
+        and second.y + second.h >= first.y + first.h
+    )
+    if first_contains_second:
+        return second
+    if second_contains_first:
+        return first
+    left = min(first.x, second.x)
+    top = min(first.y, second.y)
+    right = max(first.x + first.w, second.x + second.w)
+    bottom = max(first.y + first.h, second.y + second.h)
+    return Box(x=left, y=top, w=right - left, h=bottom - top)
 
 
 def _merge_evidence(prior: Candidate, candidate: Candidate) -> None:
@@ -225,21 +240,27 @@ def _opaque_region(box: Box, opaque: list, dpr: float) -> str:
     return "viewport"
 
 
-def _ocr(png_bytes: bytes) -> list[dict[str, str]]:
-    executable = shutil.which("tesseract")
-    if executable is None:
-        raise RuntimeError("Tesseract OCR is not installed")
-    completed = subprocess.run(
-        [executable, "stdin", "stdout", "-l", "eng", "tsv"],
-        input=png_bytes,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        check=False,
-        timeout=20,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError("Tesseract could not analyze the screenshot")
-    return list(csv.DictReader(io.StringIO(completed.stdout.decode("utf-8", errors="replace")), delimiter="\t"))
+def _ocr(
+    png_bytes: bytes,
+    backend: OCRService | None = None,
+) -> list[dict[str, str]]:
+    try:
+        image = Image.open(io.BytesIO(png_bytes))
+        image.load()
+    except (OSError, ValueError) as error:
+        raise ValueError("OCR input must be a valid image") from error
+    service = backend or get_default_ocr_service()
+    return [
+        {
+            "text": word.text,
+            "left": str(word.left),
+            "top": str(word.top),
+            "width": str(word.width),
+            "height": str(word.height),
+            "conf": str(word.confidence * 100),
+        }
+        for word in service.recognize(image)
+    ]
 
 
 def _redact_image(image: Image.Image, boxes: Iterable[Box], style: str) -> Image.Image:
@@ -402,6 +423,7 @@ def analyze(
     request: AnalysisRequest,
     secret: bytes,
     face_backend: FaceBackend | None = None,
+    ocr_backend: OCRService | None = None,
 ) -> AnalysisResult:
     total_start = time.perf_counter()
     settings = request.settings
@@ -424,7 +446,7 @@ def analyze(
     if image.width * image.height > 20_000_000:
         raise ValueError("Screenshot dimensions exceed the 20 megapixel limit")
 
-    ocr_rows = _ocr(png_bytes)
+    ocr_rows = _ocr(png_bytes, ocr_backend)
     text_for_document_test: list[str] = []
     opaque_text: dict[int, list[str]] = {index: [] for index in range(len(request.dom.opaque))}
     opaque_pii_candidates: dict[int, list[Candidate]] = {
