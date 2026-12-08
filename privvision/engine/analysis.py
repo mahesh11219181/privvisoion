@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import io
+import math
 import re
 import time
 from dataclasses import dataclass, field
@@ -12,12 +13,15 @@ from typing import Iterable
 from PIL import Image, ImageFilter
 
 from .face import FaceBackend
-from .ocr import OCRService, get_default_ocr_service
+from .ocr import OCRRecognizer, OCRService, get_default_ocr_service
 from .schemas import AnalysisRequest, Box, DOMAnalysisRequest, Detection, TextSpan
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     "emails": re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
-    "ids": re.compile(r"\b(?:\d{3}[- ]?\d{2}[- ]?\d{4}|[A-Z]{1,3}\d{6,12})\b", re.I),
+    "ids": re.compile(
+        r"\b(?:[A-Z]{5}\d{4}[A-Z]|\d{3}[- ]?\d{2}[- ]?\d{4}|[A-Z]{1,3}\d{6,12})\b",
+        re.I,
+    ),
     "account_numbers": re.compile(r"(?<!\d)\d{8,20}(?!\d)"),
     "phones": re.compile(r"(?<!\w)(?:\+?\d[\d(). \-]{6,}\d)(?!\w)"),
     "names": re.compile(
@@ -27,7 +31,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
 }
 _SENSITIVE_CATEGORIES = set(_PATTERNS)
 _DOCUMENT_CUE = re.compile(
-    r"\b(?:passport|driver(?:'s)? license|identity card|national id|"
+    r"\b(?:passport|driver(?:'s)? license|identity card|national id|aadhaar card|pan card|"
     r"bank statement|account statement|credit card)\b",
     re.I,
 )
@@ -59,6 +63,14 @@ class DOMAnalysisResult:
     safe_text: list[str]
     latency_ms: dict[str, float]
     cache_hit: bool = False
+
+
+@dataclass(frozen=True)
+class AnalysisOptions:
+    use_ocr: bool = True
+    use_face: bool = True
+    use_documents: bool = True
+    fuse: bool = True
 
 
 def digest_text(text: str, secret: bytes) -> str:
@@ -143,14 +155,6 @@ def _match_box(
     return Box(x=left, y=top, w=right - left, h=bottom - top)
 
 
-def _clip_box(box: Box, width: int, height: int) -> Box | None:
-    x1, y1 = max(0, int(box.x)), max(0, int(box.y))
-    x2, y2 = min(width, int(box.x + box.w)), min(height, int(box.y + box.h))
-    if x2 <= x1 or y2 <= y1:
-        return None
-    return Box(x=float(x1), y=float(y1), w=float(x2 - x1), h=float(y2 - y1))
-
-
 def _overlap_ratio(first: Box, second: Box) -> float:
     left = max(first.x, second.x)
     top = max(first.y, second.y)
@@ -161,13 +165,21 @@ def _overlap_ratio(first: Box, second: Box) -> float:
     return intersection / smaller if smaller else 0
 
 
-def _fuse(candidates: list[Candidate]) -> list[Candidate]:
+def _fuse(
+    candidates: list[Candidate],
+    *,
+    preserve_tight_box: bool = True,
+) -> list[Candidate]:
     fused: list[Candidate] = []
     for candidate in candidates:
         for prior in fused:
             if prior.kind == candidate.kind and _overlap_ratio(prior.box, candidate.box) >= 0.6:
                 _merge_evidence(prior, candidate)
-                prior.box = _fused_box(prior.box, candidate.box)
+                prior.box = (
+                    _fused_box(prior.box, candidate.box)
+                    if preserve_tight_box
+                    else _union_box(prior.box, candidate.box)
+                )
                 if candidate.region_type == "document":
                     prior.region_type = "document"
                 break
@@ -194,6 +206,10 @@ def _fused_box(first: Box, second: Box) -> Box:
         return second
     if second_contains_first:
         return first
+    return _union_box(first, second)
+
+
+def _union_box(first: Box, second: Box) -> Box:
     left = min(first.x, second.x)
     top = min(first.y, second.y)
     right = max(first.x + first.w, second.x + second.w)
@@ -242,7 +258,7 @@ def _opaque_region(box: Box, opaque: list, dpr: float) -> str:
 
 def _ocr(
     png_bytes: bytes,
-    backend: OCRService | None = None,
+    backend: OCRRecognizer | None = None,
 ) -> list[dict[str, str]]:
     try:
         image = Image.open(io.BytesIO(png_bytes))
@@ -266,15 +282,14 @@ def _ocr(
 def _redact_image(image: Image.Image, boxes: Iterable[Box], style: str) -> Image.Image:
     output = image.convert("RGB")
     for box in boxes:
-        clipped = _clip_box(box, output.width, output.height)
-        if clipped is None:
-            continue
         bounds = (
-            int(clipped.x),
-            int(clipped.y),
-            int(clipped.x + clipped.w),
-            int(clipped.y + clipped.h),
+            max(0, math.floor(box.x) - 1),
+            max(0, math.floor(box.y) - 1),
+            min(output.width, math.ceil(box.x + box.w) + 1),
+            min(output.height, math.ceil(box.y + box.h) + 1),
         )
+        if bounds[2] <= bounds[0] or bounds[3] <= bounds[1]:
+            continue
         if style == "black":
             output.paste((0, 0, 0), bounds)
         else:
@@ -384,7 +399,20 @@ def _process_dom(
     )
 
 
-def _active(candidates: list[Candidate], threshold: float) -> list[Candidate]:
+def _active(
+    candidates: list[Candidate],
+    threshold: float,
+    *,
+    fuse: bool = True,
+) -> list[Candidate]:
+    if not fuse:
+        for item in candidates:
+            item.sources = item.sources or [item.source]
+        return [
+            item
+            for item in candidates
+            if item.confidence >= threshold or item.kind in {"credential", "PRIVATE_DOCUMENT"}
+        ]
     return [
         item
         for item in _fuse(_absorb_private_documents(candidates))
@@ -423,9 +451,11 @@ def analyze(
     request: AnalysisRequest,
     secret: bytes,
     face_backend: FaceBackend | None = None,
-    ocr_backend: OCRService | None = None,
+    ocr_backend: OCRRecognizer | None = None,
+    options: AnalysisOptions | None = None,
 ) -> AnalysisResult:
     total_start = time.perf_counter()
+    options = options or AnalysisOptions()
     settings = request.settings
     enabled_categories = set(settings.categories)
     dpr = request.viewport.dpr
@@ -446,7 +476,7 @@ def analyze(
     if image.width * image.height > 20_000_000:
         raise ValueError("Screenshot dimensions exceed the 20 megapixel limit")
 
-    ocr_rows = _ocr(png_bytes, ocr_backend)
+    ocr_rows = _ocr(png_bytes, ocr_backend) if options.use_ocr else []
     text_for_document_test: list[str] = []
     opaque_text: dict[int, list[str]] = {index: [] for index in range(len(request.dom.opaque))}
     opaque_pii_candidates: dict[int, list[Candidate]] = {
@@ -512,24 +542,37 @@ def analyze(
         )
         candidates.extend(found)
 
-    for index, element in enumerate(request.dom.opaque):
-        hits: list[Candidate] = []
-        for candidate in opaque_pii_candidates[index]:
-            if not any(
-                prior.kind == candidate.kind and _overlap_ratio(prior.box, candidate.box) >= 0.6
-                for prior in hits
-            ):
-                hits.append(candidate)
-        has_document_cue = bool(_DOCUMENT_CUE.search(" ".join(opaque_text[index])))
-        if has_document_cue or len(hits) >= 2:
+    if options.use_documents:
+        for index, element in enumerate(request.dom.opaque):
+            hits: list[Candidate] = []
+            for candidate in opaque_pii_candidates[index]:
+                if not any(
+                    prior.kind == candidate.kind and _overlap_ratio(prior.box, candidate.box) >= 0.6
+                    for prior in hits
+                ):
+                    hits.append(candidate)
+            has_document_cue = bool(_DOCUMENT_CUE.search(" ".join(opaque_text[index])))
+            if has_document_cue or len(hits) >= 2:
+                document = Candidate(
+                    kind="PRIVATE_DOCUMENT",
+                    box=Box(
+                        x=element.box.x * dpr,
+                        y=element.box.y * dpr,
+                        w=element.box.w * dpr,
+                        h=element.box.h * dpr,
+                    ),
+                    confidence=0.85,
+                    source="document",
+                    text_hash=digest_text("PRIVATE_DOCUMENT", secret),
+                    region_type="document",
+                )
+                redaction_candidates.append(document)
+                if "documents" in enabled_categories:
+                    candidates.append(document)
+        if not request.dom.opaque and _DOCUMENT_CUE.search(" ".join(text_for_document_test)):
             document = Candidate(
                 kind="PRIVATE_DOCUMENT",
-                box=Box(
-                    x=element.box.x * dpr,
-                    y=element.box.y * dpr,
-                    w=element.box.w * dpr,
-                    h=element.box.h * dpr,
-                ),
+                box=Box(x=0, y=0, w=float(image.width), h=float(image.height)),
                 confidence=0.85,
                 source="document",
                 text_hash=digest_text("PRIVATE_DOCUMENT", secret),
@@ -538,20 +581,8 @@ def analyze(
             redaction_candidates.append(document)
             if "documents" in enabled_categories:
                 candidates.append(document)
-    if not request.dom.opaque and _DOCUMENT_CUE.search(" ".join(text_for_document_test)):
-        document = Candidate(
-            kind="PRIVATE_DOCUMENT",
-            box=Box(x=0, y=0, w=float(image.width), h=float(image.height)),
-            confidence=0.85,
-            source="document",
-            text_hash=digest_text("PRIVATE_DOCUMENT", secret),
-            region_type="document",
-        )
-        redaction_candidates.append(document)
-        if "documents" in enabled_categories:
-            candidates.append(document)
 
-    if face_backend is not None:
+    if face_backend is not None and options.use_face:
         for face in face_backend.detect(image):
             candidate = Candidate(
                 kind="face",
@@ -565,8 +596,13 @@ def analyze(
             if "faces" in enabled_categories:
                 candidates.append(candidate)
 
-    active_candidates = _active(candidates, settings.threshold)
-    redaction_boxes = [item.box for item in _fuse(redaction_candidates)]
+    active_candidates = _active(candidates, settings.threshold, fuse=options.fuse)
+    redaction_candidates = (
+        _fuse(redaction_candidates, preserve_tight_box=False)
+        if options.fuse
+        else redaction_candidates
+    )
+    redaction_boxes = [item.box for item in redaction_candidates]
     sanitized = _redact_image(image, redaction_boxes, settings.redaction_style)
     image_buffer = io.BytesIO()
     sanitized.save(image_buffer, format="PNG")

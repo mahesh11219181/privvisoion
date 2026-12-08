@@ -1,4 +1,4 @@
-from privvision.engine.analysis import Candidate, _absorb_private_documents, _fuse
+from privvision.engine.analysis import Candidate, _absorb_private_documents, _active, _fuse
 from privvision.engine.schemas import Box
 
 
@@ -46,6 +46,30 @@ def test_fusion_keeps_the_tighter_box_when_a_broad_region_contains_it():
 
     assert len(fused) == 1
     assert fused[0].box == tight
+
+
+def test_redaction_fusion_keeps_union_coverage_for_contained_evidence():
+    tight = Box(x=76, y=4, w=188, h=18)
+    broad = Box(x=20, y=0, w=360, h=28)
+    fused = _fuse(
+        [
+            candidate("account_number", "ocr", 0.95, broad),
+            candidate("account_number", "dom", 0.99, tight),
+        ],
+        preserve_tight_box=False,
+    )
+
+    assert len(fused) == 1
+    assert fused[0].box == broad
+
+
+def test_fusion_ablation_preserves_detection_source_metadata():
+    item = candidate("email", "dom", 0.99, Box(x=10, y=10, w=40, h=10))
+
+    active = _active([item], threshold=0.5, fuse=False)
+
+    assert active == [item]
+    assert item.sources == ["dom"]
 
 
 def test_private_document_absorbs_overlapping_pii_and_combines_evidence():

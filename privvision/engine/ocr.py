@@ -24,10 +24,12 @@ class OCRWord:
     confidence: float
 
 
-class OCRBackend(Protocol):
-    name: str
-
+class OCRRecognizer(Protocol):
     def recognize(self, image: Image.Image) -> list[OCRWord]: ...
+
+
+class OCRBackend(OCRRecognizer, Protocol):
+    name: str
 
 
 class RapidOCRBackend:

@@ -28,7 +28,7 @@ The extension build uses only Python's standard library:
 python3 extension/package.py
 ```
 
-Load `extension/dist/` unpacked, or distribute `extension/privvision-extension.zip`. Extension unit tests use Node's built-in test runner: `node --test extension/test/*.test.mjs`. Python API/CLI tests: `.venv/bin/python -m pytest -q tests/test_engine_api.py tests/test_cli.py`. The Chromium extension E2E test additionally needs Playwright and its Chromium browser; install the `e2e` extra and browser in a development environment, build the extension, then run `.venv/bin/python -m pytest -q tests/test_extension_e2e.py`.
+Load `extension/dist/` unpacked, or distribute `extension/privvision-extension.zip`. Extension unit tests use Node's built-in test runner: `node --test extension/test/*.test.mjs`. Run the full Python suite with `.venv/bin/python -m pytest -q`. The Chromium extension E2E test additionally needs Playwright and its Chromium browser; install the `e2e` extra and browser in a development environment, build the extension, then run `.venv/bin/python -m pytest -q tests/test_extension_e2e.py`.
 
 ## CLI and service
 
@@ -87,3 +87,5 @@ For safe text and image output, recognized sensitive patterns are redacted even 
 The fixture E2E test measures 12 local HTTP round trips for each API path and prints the observed p50/p95. With RapidOCR enabled, the latest successful run measured DOM-fast at **5.31/8.97 ms** and full-visual at **3026.33/3862.29 ms** in this environment. These are local fixture measurements, not universal performance guarantees. Re-run the E2E test on your machine for current measurements.
 
 The OCR comparison uses a generated 1200×240 text fixture containing three synthetic entities (email, phone, and ID) plus ordinary enrollment text. In this environment, 12 warm inference samples per backend yielded **RapidOCR: 3/3 entity recall, p50 1168.982 ms, p95 1498.133 ms** and **Tesseract: 3/3 entity recall, p50 456.076 ms, p95 477.029 ms**. These measurements are hardware- and font-dependent, and exact-string recall on this small fixture is not a broad accuracy claim. Reproduce with `python -m benchmarks.ocr_comparison`.
+
+The research evaluation is a separate, seeded run of at least 100 generated pages. It varies font files/sizes, rotation, JPEG quality, and blur; uses synthetic Indian-format identifiers and exact generated boxes; and writes aggregate baseline/ablation metrics with bootstrap 95% CIs to `out/results.csv` and `out/results.md`. In the checked-in 100-page run, Mode A leaked 100% of entities as required by the verifier; D_full measured 0% leakage, 99.3% precision, 89.1% recall, 93.9% F1, and 100% utility retention. D_full p50/p95 latency was 2630.6/3053.3 ms. These are measurements on this synthetic fixture, not a real-world guarantee. Run it with `python -m benchmarks.research_evaluation --pages 100`; an installed, checksum-verified YuNet model is required for the full and face-ablation modes.

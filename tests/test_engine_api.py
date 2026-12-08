@@ -178,6 +178,28 @@ def test_dom_detection_uses_word_range_box_not_text_node_box(tmp_path):
     }
 
 
+def test_indian_pan_and_aadhaar_formats_are_redacted(tmp_path):
+    _, client, token = make_client(tmp_path)
+    pan = "ABCDE1234F"
+    aadhaar = "234567890123"
+    body = request_body(f"PAN: {pan}; Aadhaar: {aadhaar}")
+    dom_request = {key: body[key] for key in ("url", "viewport", "dom", "settings")}
+
+    response = client.post(
+        "/v1/analyze/dom",
+        json=dom_request,
+        headers=headers(token),
+    )
+
+    assert response.status_code == 200
+    assert pan not in response.text
+    assert aadhaar not in response.text
+    assert {item["kind"] for item in response.json()["detections"]} == {
+        "id",
+        "account_number",
+    }
+
+
 def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
     _, client, token = make_client(tmp_path)
     body = request_body("")
