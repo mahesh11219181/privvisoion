@@ -27,13 +27,19 @@ def test_pair_configures_exact_extension_origin_and_token(tmp_path, capsys):
     assert load_or_create_token(tmp_path) == token
 
 
-def test_start_status_stop_and_logs_do_not_contain_request_pii(tmp_path, capsys):
+def test_start_status_stop_and_logs_do_not_contain_request_pii(tmp_path, capsys, monkeypatch):
     port = free_port()
     extension_id = "e" * 32
     assert main(["pair", "--config-dir", str(tmp_path), "--extension-id", extension_id]) == 0
     capsys.readouterr()
-    assert main(["start", "--config-dir", str(tmp_path), "--port", str(port)]) == 0
     token = load_or_create_token(tmp_path)
+    (tmp_path / "pairing-token").write_text(token, encoding="ascii")
+    (tmp_path / "pairing-token").chmod(0o600)
+    monkeypatch.setattr(
+        "privvision.engine.cli._token_for",
+        lambda _config_dir: token,
+    )
+    assert main(["start", "--config-dir", str(tmp_path), "--port", str(port)]) == 0
     secret = "local.private@example.test"
     assert main(["status", "--config-dir", str(tmp_path), "--port", str(port)]) == 0
     try:

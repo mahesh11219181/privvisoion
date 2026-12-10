@@ -9,11 +9,17 @@ import re
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
+from benchmarks.research_evaluation import _fonts
 from privvision.engine.app import create_app
 from privvision.engine.config import load_or_create_token
 
 TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{40,}$")
 GROUND_TRUTH = "jane.private@example.test"
+
+
+def fixture_font(size: int):
+    font_path = _fonts()[0]
+    return ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default(size=size)
 
 
 def make_client(tmp_path, extension_id="a" * 32):
@@ -32,7 +38,7 @@ def png_base64() -> str:
 
 def image_with_text_base64() -> str:
     image = Image.new("RGB", (1000, 220), "white")
-    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 36)
+    font = fixture_font(36)
     draw = ImageDraw.Draw(image)
     draw.text((20, 20), GROUND_TRUTH, font=font, fill="black")
     draw.text((20, 90), "Enrollment: July 2024", font=font, fill="black")
@@ -221,7 +227,7 @@ def test_visual_ocr_redacts_sensitive_text_and_keeps_ordinary_text(tmp_path):
 def test_opaque_region_with_two_ocr_pii_hits_is_private_document(tmp_path):
     _, client, token = make_client(tmp_path)
     image = Image.new("RGB", (1000, 220), "white")
-    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 36)
+    font = fixture_font(36)
     draw = ImageDraw.Draw(image)
     draw.text((20, 20), GROUND_TRUTH, font=font, fill="black")
     draw.text((20, 90), "X12345678", font=font, fill="black")
