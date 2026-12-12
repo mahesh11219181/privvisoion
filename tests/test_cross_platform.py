@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import plistlib
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
 import pytest
@@ -61,13 +61,18 @@ def test_systemd_autostart_writes_user_unit_and_controls_service(tmp_path, monke
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(autostart.subprocess, "run", run)
-    config_dir = tmp_path / "config with spaces% sign"
+    monkeypatch.setattr(autostart.sys, "executable", "/usr/bin/python3")
+    config_dir = PurePosixPath("/home/test-user/PrivVision config % sign")
     manager = autostart.SystemdAutostart(config_dir, tmp_path / "systemd")
 
     manager.install()
     unit = manager.unit_path.read_text(encoding="utf-8")
-    assert "ExecStart=" in unit
-    assert f'"{str(config_dir).replace("%", "%%")}"' in unit
+    expected_execstart = (
+        'ExecStart="/usr/bin/python3" "-m" "privvision.engine.cli" '
+        '"start" "--foreground" "--config-dir" '
+        '"/home/test-user/PrivVision config %% sign"'
+    )
+    assert expected_execstart in unit
     assert calls[-1] == [
         "systemctl",
         "--user",

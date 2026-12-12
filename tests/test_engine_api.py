@@ -18,8 +18,13 @@ GROUND_TRUTH = "jane.private@example.test"
 
 
 def fixture_font(size: int):
-    font_path = _fonts()[0]
-    return ImageFont.truetype(font_path, size) if font_path else ImageFont.load_default(size=size)
+    for font_path in _fonts():
+        if font_path:
+            try:
+                return ImageFont.truetype(font_path, size)
+            except OSError:
+                continue
+    return ImageFont.load_default(size=size)
 
 
 def make_client(tmp_path, extension_id="a" * 32):
