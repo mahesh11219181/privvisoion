@@ -38,7 +38,7 @@ jobs:
         run: python -m pytest -q
       - name: Run extension unit tests
         if: always()
-        run: node --test extension/test/*.test.mjs
+        run: node --test
       - name: Verify Windows Task Scheduler autostart
         if: always() && runner.os == 'Windows'
         run: python -m pytest -q tests/test_cross_platform.py::test_task_scheduler_autostart_quotes_windows_command
