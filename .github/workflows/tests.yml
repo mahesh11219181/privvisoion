@@ -15,13 +15,13 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - uses: actions/setup-node@v7.2.0
+      - uses: actions/setup-node@v4
         with:
           node-version: "20"
       - name: Install engine and test dependencies
@@ -38,6 +38,7 @@ jobs:
         run: python -m pytest -q
       - name: Run extension unit tests
         if: always()
+        working-directory: extension
         run: node --test
       - name: Verify Windows Task Scheduler autostart
         if: always() && runner.os == 'Windows'
