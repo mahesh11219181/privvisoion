@@ -45,6 +45,7 @@ def test_yunet_detects_and_redacts_a_real_face(tmp_path):
     auth = {"Authorization": f"Bearer {app.state.pairing_token}"}
     health = client.get("/v1/health", headers=auth)
     assert health.json()["face_backend"] == "yunet"
+    assert health.json()["face_status"] == {"status": "ready", "backend": "yunet"}
     response = client.post(
         "/v1/analyze",
         json=payload,
@@ -61,3 +62,23 @@ def test_yunet_detects_and_redacts_a_real_face(tmp_path):
     center_x = int(face["box"]["x"] + face["box"]["w"] / 2)
     center_y = int(face["box"]["y"] + face["box"]["h"] / 2)
     assert sanitized.getpixel((center_x, center_y)) == (0, 0, 0)
+
+
+def test_health_reports_face_backend_inference_failure_without_error_details(tmp_path, monkeypatch):
+    def fail_backend(_model_dir):
+        raise RuntimeError("failure that may contain a local path")
+
+    monkeypatch.setattr("privvision.engine.app.load_face_backend", fail_backend)
+    app = create_app(config_dir=tmp_path / "config", model_dir=tmp_path / "models")
+    client = TestClient(app, client=("127.0.0.1", 9000))
+    response = client.get(
+        "/v1/health",
+        headers={"Authorization": f"Bearer {app.state.pairing_token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["face_status"] == {
+        "status": "unavailable",
+        "reason": "YuNet initialization or inference failed (RuntimeError)",
+    }
+    assert "local path" not in response.text

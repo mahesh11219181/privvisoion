@@ -260,7 +260,7 @@ def _doctor(port: int, config_dir: Path, model_dir: Path) -> int:
     try:
         model_path = ensure_yunet_model(model_dir)
         backend = YuNetFaceBackend(model_path)
-        print(f"OK face detection: {backend.name} model verified in {model_dir}")
+        print(f"OK face detection: {backend.name} model loaded and CPU inference verified in {model_dir}")
     except ImportError:
         print("UNAVAILABLE face detection: reinstall engine dependencies with `pip install -e .`")
     except RuntimeError as error:

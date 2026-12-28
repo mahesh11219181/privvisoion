@@ -111,7 +111,7 @@ For safe text and image output, recognized sensitive patterns are redacted even 
 - **Pairing rejected:** confirm the configured extension ID matches the value in `chrome://extensions`, restart the engine after pairing, and enter the token shown by the CLI.
 - **No page masks:** grant site access in the popup or enable sites in Options, then reload the page. Internal browser pages and some restricted contexts cannot be inspected.
 - **OCR unavailable:** RapidOCR is installed by the normal setup. `privvision-engine doctor` reports the active backend and the OS-appropriate Tesseract install command for the optional fallback.
-- **Face detector unavailable:** reinstall the engine dependencies with `pip install -e .`, then run `privvision-engine doctor` while online to download the model into the per-user data directory. The model SHA-256 is verified before use.
+- **Face detector unavailable:** reinstall the engine dependencies with `pip install -e .`, then run `privvision-engine doctor` while online to download the model into the per-user data directory. The model SHA-256 is verified, and the doctor command runs a CPU inference check before reporting the detector as available.
 - **Chromium launch dependencies:** for the E2E browser, install the libraries reported by `privvision-engine doctor` on Linux and the Playwright Chromium browser on any platform.
 
 ## Limitations

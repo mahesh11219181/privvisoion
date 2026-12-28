@@ -240,7 +240,12 @@ def create_app(
     app.state.ocr_backend = get_default_ocr_service()
     app.state.ocr_ok = app.state.ocr_backend.available
     app.state.model_dir = model_dir or data_dir() / "models"
-    app.state.face_backend = load_face_backend(app.state.model_dir)
+    try:
+        app.state.face_backend = load_face_backend(app.state.model_dir)
+        app.state.face_error = None
+    except (ImportError, RuntimeError) as error:
+        app.state.face_backend = None
+        app.state.face_error = type(error).__name__
 
     async def authenticate(
         request: Request,
@@ -262,6 +267,18 @@ def create_app(
             "version": __version__,
             "ocr_ok": app.state.ocr_ok,
             "face_backend": app.state.face_backend.name if app.state.face_backend else "unavailable",
+            "face_status": (
+                {"status": "ready", "backend": app.state.face_backend.name}
+                if app.state.face_backend
+                else {
+                    "status": "unavailable",
+                    "reason": (
+                        f"YuNet initialization or inference failed ({app.state.face_error})"
+                        if app.state.face_error
+                        else "YuNet model is not installed"
+                    ),
+                }
+            ),
             "models": {
                 "ocr": (
                     app.state.ocr_backend.active_backend.name
@@ -273,7 +290,18 @@ def create_app(
                     if app.state.ocr_backend.fallback_backend
                     else None
                 ),
-                "face": "yunet" if app.state.face_backend else None,
+                "face": (
+                    {"status": "ready", "name": app.state.face_backend.name}
+                    if app.state.face_backend
+                    else {
+                        "status": "unavailable",
+                        "reason": (
+                            f"YuNet initialization or inference failed ({app.state.face_error})"
+                            if app.state.face_error
+                            else "YuNet model is not installed"
+                        ),
+                    }
+                ),
             },
         }
 

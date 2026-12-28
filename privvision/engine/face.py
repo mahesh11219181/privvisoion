@@ -93,6 +93,10 @@ class YuNetFaceBackend:
             5000,
         )
         self._lock = threading.Lock()
+        try:
+            self.detect(Image.new("RGB", (320, 320)))
+        except cv2.error as error:
+            raise RuntimeError("YuNet failed its CPU inference check") from error
 
     def detect(self, image: Image.Image) -> list[FaceRegion]:
         rgb = self._numpy.asarray(image.convert("RGB"))

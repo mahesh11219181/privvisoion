@@ -105,7 +105,10 @@ document.querySelector("#pair").addEventListener("click", async () => {
     if (!response.ok) throw new Error(response.status === 401 ? "Token rejected. Check the pairing token." : "Engine check failed.");
     const health = await response.json();
     await save();
-    pairStatus.textContent = `Paired. Engine ready; OCR ${health.ocr_ok ? "available" : "unavailable"}, face detection ${health.face_backend}.`;
+    const faceStatus = health.face_status?.status === "ready"
+      ? `${health.face_status.backend} ready`
+      : `unavailable (${health.face_status?.reason || "status unknown"})`;
+    pairStatus.textContent = `Paired. Engine ready; OCR ${health.ocr_ok ? "available" : "unavailable"}, face detection ${faceStatus}.`;
   } catch (error) {
     pairStatus.textContent = error.message || "Engine offline. Start privvision-engine and try again.";
   }
@@ -146,7 +149,7 @@ document.querySelector("#import").addEventListener("change", async (event) => {
     if (imported.engineUrl && !isLoopbackUrl(imported.engineUrl)) throw new Error("Engine URL must be loopback.");
     if (imported.agentUrl && !validAgentUrl(imported.agentUrl)) throw new Error("Agent URL must be loopback.");
     if (imported.settings?.categories?.some((category) =>
-      !["names", "emails", "phones", "ids", "documents", "account_numbers"].includes(category))) {
+      !["names", "emails", "phones", "ids", "faces", "documents", "account_numbers"].includes(category))) {
       throw new Error("Settings contain an unsupported category.");
     }
     if (imported.settings && (
